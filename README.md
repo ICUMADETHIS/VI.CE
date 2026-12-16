@@ -2,6 +2,9 @@
 
 
 <img width="440" height="141" alt="download" src="https://github.com/user-attachments/assets/e281cc99-8368-4486-935e-c3aaa3994b6f" />
+
+
+
 # VI.CE 0.1.0
 
 **No game files are bundled with this launcher.** You need your own installed copy of the game.
