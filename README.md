@@ -5,7 +5,6 @@
 
 
 
-# VI.CE 0.1.0
 
 **No game files are bundled with this launcher.** You need your own installed copy of the game.
 
