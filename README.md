@@ -2,6 +2,8 @@
 
 **No game files are bundled with this launcher.** You need your own installed copy of the game.
 
+https://ko-fi.com/icu92
+
 ## Getting started
 
 1. Extract the entire ZIP to a folder you can write to.
