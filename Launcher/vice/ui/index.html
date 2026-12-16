@@ -1,0 +1,221 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>VI•CE</title>
+<link rel="stylesheet" href="vice.css">
+<script defer src="colour.js"></script>
+<script defer src="sessions.js"></script>
+<script defer src="graphics.js"></script>
+<script defer src="vice.js"></script>
+</head>
+<body>
+<div class="hero"></div>
+<header data-tauri-drag-region>
+  <div class="brand" data-tauri-drag-region><img class="logo" src="vice.png" alt="VI•CE" draggable="false" data-tauri-drag-region><strong data-tauri-drag-region>Powered By <b>NED</b></strong></div>
+<button id="history" disabled><svg aria-hidden="true" viewBox="0 0 24 24"><path d="M2 12h5l3-8 4 16 3-8h5"/></svg>History</button><button id="settings" disabled><svg aria-hidden="true" viewBox="0 0 24 24"><path d="M3 7h5m4 0h9M3 17h10m4 0h4M8 5h4v4H8zM13 15h4v4h-4z"/></svg>Settings</button>  <div class="divider"></div>
+  <button class="win" id="min" title="Minimise" aria-label="Minimise"><svg viewBox="0 0 24 24"><path d="M5 12h14"/></svg></button>
+  <button class="win" id="max" title="Maximise or restore" aria-label="Maximise or restore"><svg viewBox="0 0 24 24"><rect x="5" y="5" width="14" height="14" rx="1.7"/></svg></button>
+  <button class="win" id="close" title="Close" aria-label="Close"><svg viewBox="0 0 24 24"><path d="M5 5l14 14M5 19L19 5"/></svg></button>
+</header>
+
+<main>
+<article class="bulletin" aria-label="Latest update">
+  <div class="postMeta"><i></i>Latest update<span>0.1.0</span></div>
+  <h2>After dark in VI•CE</h2>
+  <p>Explore Nocturne lighting, four graphics presets and the redesigned in-game displays.</p>
+  <button id="readPost">Read release notes <span aria-hidden="true">↗</span></button>
+ </article>
+ <dialog id="post" aria-labelledby="releaseTitle">
+  <div class="postArt"><em>Release notes &nbsp; / &nbsp; 0.1.0</em><h1 id="releaseTitle">After dark in VI•CE</h1></div>
+  <div class="notes">
+   <h2>Nocturne</h2><p>Cool shadows and softer streetlights. Choose Nocturne under Advanced → ReShade for Saved settings, or Atmosphere for NED profiles.</p>
+   <h2>Four graphics presets</h2><p>Start in Simple and choose a preset for your hardware. Advanced keeps the individual controls available.</p>
+   <h2>On the road</h2><p>Press F9 for performance readings and F10 to adjust in-game settings. The window title now stays VI.CE.</p>
+   <form method="dialog"><button>Close</button></form>
+  </div>
+ </dialog>
+ <dialog id="install" aria-labelledby="locateTitle">
+   <em>Welcome to VI•CE &nbsp; / &nbsp; 0.1.0</em><h1 id="locateTitle">Locate your game</h1>
+   <p>Select your installed game folder containing game_scarlett_master.exe and appdata0.rpf. Saves and settings stay in this launcher’s folder.</p>
+   <p id="locationError" role="alert"></p>
+   <div class="utility"><button id="quitSetup">Close</button><button id="locate">Choose folder</button></div>
+ </dialog>
+ <div class="dock">
+  <div class="details" role="status">
+   <div id="status">Checking files</div>
+   <h1 id="headline">NED Vision</h1>
+   <div id="summary"></div><small id="session" hidden></small><progress hidden></progress>
+  </div>
+  <div class="commands">
+<button id="customise" disabled><svg aria-hidden="true" viewBox="0 0 24 24"><path d="M12 2 2 7l10 5 10-5zM2 12l10 5 10-5M2 17l10 5 10-5"/></svg>Graphics</button><button id="play" disabled aria-label="Play"><svg viewBox="0 0 24 24"><path d="M5 4Q5 1.8 7 3L21 11Q22.5 12 21 13L7 21Q5 22.2 5 20Z"/></svg><img src="play.png" alt="Play"><span hidden></span></button>
+
+  </div>
+ </div>
+ <div class="strip"><span>VI•CE &nbsp; / &nbsp; NED VISION &nbsp; 0.1.0</span><div class="playtime" title="Total across all sessions on this installation, including loading and pauses"><svg aria-hidden="true" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/></svg>Total playtime <strong id="playtime">0h 00m 00s</strong></div><span><kbd>F9</kbd> Performance &nbsp;&nbsp; <kbd>F10</kbd> Settings</span></div>
+</main>
+<dialog id="panel" aria-labelledby="heading">
+ <aside><div class="identity"><img src="vice.png" alt="VI•CE"><small>Powered By <b>NED</b></small></div>
+ <div class="switcher"><button data-tab="simple">Simple</button><button id="advanced">Advanced</button></div>
+ <nav id="categories" aria-label="Advanced settings"><button data-tab="setup"><svg aria-hidden="true" viewBox="0 0 24 24"><path d="M5 3l15 9-15 9Z"/></svg>Launch profile</button>
+<button data-tab="scenery"><svg aria-hidden="true" viewBox="0 0 24 24"><path d="M2 16h20M5 20h14M6 16a6 6 0 0 1 12 0M12 3v3M3 7l2 2m16-2-2 2"/></svg>NED Vision</button>
+<button data-tab="display"><svg aria-hidden="true" viewBox="0 0 24 24"><path d="M2 4h20v13H2zM12 17v4m-5 0h10"/></svg>Display</button>
+<button data-tab="render"><svg aria-hidden="true" viewBox="0 0 24 24"><path d="M12 2 2 7l10 5 10-5zM2 12l10 5 10-5M2 17l10 5 10-5"/></svg>Rendering</button>
+<button data-tab="lighting"><svg aria-hidden="true" viewBox="0 0 24 24"><path d="M12 1v3m0 16v3M1 12h3m16 0h3M4 4l2 2m12 12 2 2M4 20l2-2M18 6l2-2M17 12a5 5 0 1 1-10 0 5 5 0 1 1 10 0"/></svg>Lighting</button>
+<button data-tab="world"><svg aria-hidden="true" viewBox="0 0 24 24"><path d="M22 12a10 10 0 1 1-20 0 10 10 0 1 1 20 0M2 12h20M12 2q-9 10 0 20 9-10 0-20"/></svg>World</button>
+<button data-tab="camera"><svg aria-hidden="true" viewBox="0 0 24 24"><path d="M2 7h5l2-3h6l2 3h5v13H2zM16 13a4 4 0 1 1-8 0 4 4 0 1 1 8 0"/></svg>Camera & FX</button>
+<button data-tab="grade"><svg aria-hidden="true" viewBox="0 0 24 24"><path d="M3 21 21 3M5 4h6M5 4v6M19 20h-6M19 20v-6"/></svg>ReShade</button>
+<button data-tab="untested"><svg aria-hidden="true" viewBox="0 0 24 24"><path d="M8 3h8M10 3v7L3 21h18l-7-11V3M8 15h8"/></svg>Experimental</button>
+<button data-tab="engine"><svg aria-hidden="true" viewBox="0 0 24 24"><path d="M2 18a10 10 0 0 1 20 0M12 17l5-7M5 18h14"/></svg>Performance</button>
+<button data-tab="pad"><svg aria-hidden="true" viewBox="0 0 24 24"><path d="M8 6h8q5 0 6 12l-2 2-5-4H9l-5 4-2-2Q3 6 8 6M6 11h4m-2-2v4m7-2h.1M18 10h.1"/></svg>Controller</button>
+<button data-tab="sessions"><svg aria-hidden="true" viewBox="0 0 24 24"><path d="M2 12h5l3-8 4 16 3-8h5"/></svg>Session history</button>
+<button data-tab="tools"><svg aria-hidden="true" viewBox="0 0 24 24"><path d="M3 7h5m4 0h9M3 17h10m4 0h4M8 5h4v4H8zM13 15h4v4h-4z"/></svg>Launcher</button>
+</nav>
+ <div class="build">NED VISION &nbsp; / &nbsp; 0.1.0</div></aside>
+ <div class="workspace">
+ <div class="top"><h1 id="heading">Launch profile</h1>
+ <input type="search" id="search" placeholder="Search settings" aria-label="Search all settings">
+ <button id="back" class="win" aria-label="Close settings"><svg aria-hidden="true" viewBox="0 0 24 24"><path d="M5 5l14 14M5 19L19 5"/></svg></button></div>
+ <div id="overrides" hidden><span>Profile overrides marked settings for this run.</span><button id="useSaved">Use saved settings</button></div>
+ <section id="simple" hidden>
+  <h2>Graphics preset</h2>
+  <p class="intro">Choose a starting point. Review the changes below, then select Apply changes to save.</p>
+  <div id="tiers">
+    <button data-tier="potato"><b>Potato mode</b><span>720p · Minimal</span><small>Lowest texture and lighting load</small></button>
+    <button data-tier="low"><b>Low spec</b><span>936p · Light</span><small>More detail on a smaller GPU</small></button>
+    <button data-tier="mid"><b>Mid spec</b><span>1080p · Balanced</span><small>Full textures and medium lighting</small></button>
+    <button data-tier="high"><b>High spec</b><span>1440p · Detailed</span><small>Longer views and richer reflections</small></button>
+  </div>
+  <div class="preview"><em id="tierLabel">Current settings</em><div id="tierPreview"></div></div>
+  <small>Presets use the game’s own upscaler with frame generation off. They also reset scene overrides and select Saved settings. Advanced lets you change each option.</small>
+ </section>
+ <section id="setup" hidden>
+  <p class="intro">Choose your launch mode. Saved settings uses your graphics options. Add optional scene layers in <button id="worldSetup">NED Vision →</button></p>
+  <div class="setupFields"><label id="recovery" hidden>Launch mode
+ <select id="recover" aria-label="Launch profile">
+  <option value="warm">Preload played areas</option>
+  <optgroup label="Balanced lighting · 1080p">
+   <option value="visionBalancedFg">720p · 2× FG</option>
+   <option value="visionBalanced">720p · No FG</option>
+   <option value="visionFlow">624p · No FG</option>
+  </optgroup>
+  <optgroup label="Full lighting · HD + RT">
+   <option value="vision">Ultra · No FG</option>
+   <option value="visionFg">Ultra · 2× FG</option>
+   <option value="vision720Fg">720p → 1080p · 2× FG</option>
+   <option value="vision720">720p → 1080p · No FG</option>
+  </optgroup>
+  <optgroup label="Advanced">
+  <option value="predict">Preload related shaders</option>
+  <option value="predictLook">Preload + ReShade</option>
+  <option value="warmNoReflex">Preload + Reflex off</option>
+  <option value="explore">Preload new areas · slower start</option>
+  <option value="stable">Stability baseline</option>
+  <option value="quality">Stability + DLSS Quality</option>
+  <option value="pacing">Stability + Reflex off</option>
+  <option value="frames">No frame generation</option>
+  <option value="clean">No frame generation or ReShade</option>
+  </optgroup>
+  <option value="normal" selected>Saved settings</option>
+  <option value="savedRtOff">Saved settings · RT off</option>
+ </select></label>
+ <label id="skyRow" hidden>Atmosphere
+  <select id="sky" aria-label="Atmosphere preset">
+   <option value="Nocturne">Nocturne · City lights</option>
+   <option value="Estuary">Estuary · Coastal lens</option>
+   <option value="Solstice">Solstice</option>
+   <option value="Marina">Marina</option>
+   <option value="Bayside">Bayside</option>
+   <option value="Afterdark">Afterdark</option>
+   <option value="Horizon">Horizon</option>
+   <option value="Sundown">Sundown</option>
+   <option value="Squall">Squall</option>
+   <option value="Vision">Classic</option>
+  </select>
+ </label>
+ <label id="visionRow" hidden>Lighting & cache
+  <select id="visionTrial" aria-label="Lighting and cache profile">
+   <option value="control">Standard</option>
+   <option value="resident">Keep in RAM</option>
+   <option value="prebind">RAM + prebind</option>
+   <option value="streaming">Extended · 1.5 GB</option>
+   <option value="adaptiveHd">HD · 2 GB</option>
+   <option value="extendedHd">HD · 3 GB</option>
+   <option value="rtOffHd">HD · RT off</option>
+   <option value="materialHd">HD · NVIDIA materials</option>
+   <option value="foliageHd">HD · Foliage test</option>
+   <option value="performanceHd">HD · Lower lighting</option>
+   <option value="adaptive">Adaptive · 2 GB</option>
+  </select>
+ </label>
+ <label id="trialRow" hidden>Performance trial
+  <select id="trial">
+   <option value="control">Standard</option>
+   <optgroup label="CPU and VRAM">
+    <option value="workers">4 shader workers</option>
+    <option value="cache">Texture cache · 1 GB</option>
+    <option value="combined">4 workers + 1 GB</option>
+   </optgroup>
+   <option value="quality">DLSS Quality</option>
+   <option value="paced">30 FPS cap</option>
+   <optgroup label="CPU scheduling">
+    <option value="translate6">6 translation threads</option>
+    <option value="render6">6 rendering threads</option>
+   </optgroup>
+   <optgroup label="GPU and streaming">
+    <option value="submit">Early submission</option>
+    <option value="stream">Texture cache · 640 MB</option>
+    <option value="upload">Reuse upload space</option>
+    <option value="sweep">Stagger cleanup</option>
+   </optgroup>
+  </select>
+ </label></div>
+  <div class="preview"><em>Launch preview</em><div id="profile"></div><small id="modeHint"></small></div>
+  <small>Launch choices reset when the launcher closes. Applied graphics settings are saved on disk.</small>
+ </section>
+ <section id="scenery" hidden>
+  <div class="coast"><strong>Light &amp; landscape</strong><p>Native scene controls work even with ReShade off. Choose a NED profile or enable them for Saved settings below. Changes apply at next launch.</p></div>
+ </section>
+ <section id="display" hidden></section>
+ <section id="render" hidden></section>
+ <section id="lighting" hidden></section>
+ <section id="world" hidden></section>
+ <section id="camera" hidden></section>
+ <section id="engine" hidden><p class="intro">Test one change at a time. Experimental optimisations take effect on the next launch.</p></section>
+ <section id="pad" hidden><p class="intro">These options apply to supported PlayStation controllers.</p></section>
+ <section id="results" hidden></section>
+ <section id="untested" hidden>
+   <p class="intro">Experimental options may cause visual errors. Quick changes affect the six effects below.</p>
+   <div class="labActions"><button id="reduceFx">Lower effects</button><button id="resetFx">Restore Auto</button></div>
+   <div id="fxFields"></div>
+   <small>Apply changes to save these six options for the next launch. To compare during play, open F10 → Untested. For flickering foliage, try HD · Foliage test with dynamic shadows on.</small>
+   <div id="extraFx"></div>
+ </section>
+ <section id="grade" hidden>
+   <p class="intro"><strong>NED Vision</strong> &nbsp; / &nbsp; Classic SDR presets · For NED profiles, choose Atmosphere under Launch profile</p>
+   <div id="looks"></div>
+   <small><kbd>PgUp</kbd> <kbd>PgDn</kbd> Switch preset &nbsp; <kbd>Home</kbd> Edit &nbsp; <kbd>Scroll Lock</kbd> Toggle<br>Start with any preset to use these keys. Off loads without ReShade.</small>
+ </section>
+ <section id="sessions" hidden>
+   <p class="intro">Your last 12 measured DLSS sessions on this launcher. Select a run for details.</p>
+   <div id="runHistory"></div>
+   <small>FPS counts game frames. The FG sample count shows how often Streamline reported at least two presentations per game frame with a healthy status. Wait categories can overlap.</small>
+ </section>
+ <section id="tools" hidden>
+   <h2>Game location</h2>
+   <div class="utility"><button id="relocate">Change folder</button><small id="pathLabel"></small></div>
+   <h2>Artwork</h2>
+   <div class="themes"><button id="night">Boulevard</button><button id="day">Pink palms</button></div>
+   <div id="prefs"></div>
+
+   <div class="utility"><button id="shaders">Prepare shaders</button><button id="logs">Open logs</button></div>
+   <small>VI•CE 0.1.0 &nbsp; / &nbsp; Windows edition<br>License notices are included in the installation folder.</small>
+ </section>
+ <div class="actions"><span id="feedback" role="status"></span><button id="undo" disabled>Discard</button><button id="apply" disabled>Apply changes</button></div>
+ </div>
+</dialog>
+<dialog id="discard"><h1>Discard changes?</h1><p>Your edits have not been applied.</p><form method="dialog"><button value="stay" autofocus>Keep editing</button><button value="leave">Discard</button></form></dialog>
+<dialog id="warning"><h1 id="errorTitle">Launcher</h1><p id="problem"></p><form method="dialog"><button>OK</button></form></dialog>
+</body>
+</html>
