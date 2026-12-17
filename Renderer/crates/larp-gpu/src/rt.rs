@@ -1975,10 +1975,42 @@ struct LiveGpu {
     slab: Arc<LiveSlab>,
     table_gpu: u64,
     offsets_gpu: u64,
+    // Zero selects the original full search. Otherwise shift + 1 in INSTANCES.
+    directory_shift: u32,
+}
+
+const INSTANCE_BUCKETS: usize = 128;
+
+/// Use the top seven varying address bits as a monotone key. The shared
+/// high prefix is implicit. A missing address may select an unrelated bin,
+/// so the shader must still compare both words of the final candidate.
+fn instance_directory(table: &[u64]) -> Option<(u32, [u32; INSTANCE_BUCKETS + 1])> {
+    let (rows, tail) = table.as_chunks::<2>();
+    if !tail.is_empty() || rows.len() < 2048 || rows.len() > (u32::MAX as usize / 16) {
+        return None;
+    }
+    let varying = rows.first()?[0] ^ rows.last()?[0];
+    let shift = (u64::BITS - varying.leading_zeros()).saturating_sub(INSTANCE_BUCKETS.ilog2());
+    let mut bounds = [0u32; INSTANCE_BUCKETS + 1];
+    let mut start = 0;
+    for (bucket, end) in bounds[1..].iter_mut().enumerate() {
+        let count = rows[start..].partition_point(|row| {
+            ((row[0] >> shift) & (INSTANCE_BUCKETS as u64 - 1)) <= bucket as u64
+        });
+        // A badly clustered table is cheaper to search without indirection.
+        if count > rows.len() / 2 {
+            return None;
+        }
+        start += count;
+        *end = start as u32;
+    }
+    Some((shift + 1, bounds))
 }
 
 fn upload_live_tables(table: &[u64], offsets: &[u32]) -> Option<LiveGpu> {
-    let (offsets_at, total) = live_table_layout(table.len(), offsets.len());
+    let directory = instance_directory(table);
+    let extra = if directory.is_some() { INSTANCE_BUCKETS + 1 } else { 0 };
+    let (offsets_at, total) = live_table_layout(table.len(), offsets.len() + extra);
     let existing = {
         let mut cur = LIVE_SLAB.lock().unwrap_or_else(|e| e.into_inner());
         cur.as_mut().and_then(|c| {
@@ -2027,9 +2059,19 @@ fn upload_live_tables(table: &[u64], offsets: &[u32]) -> Option<LiveGpu> {
         } else {
             std::ptr::copy_nonoverlapping(offsets.as_ptr().cast::<u8>(), offsets_ptr, offsets.len() * 4);
         }
+        // The directory immediately follows the offsets in the same immutable
+        // allocation, so t2 and the resource lifetime remain unchanged.
+        if let Some((_, bounds)) = &directory {
+            std::ptr::copy_nonoverlapping(
+                bounds.as_ptr().cast::<u8>(), offsets_ptr.add(offsets.len() * 4), std::mem::size_of_val(bounds),
+            );
+        }
     }
     let base_gpu = slab.gpu + slice_at;
-    Some(LiveGpu { slab, table_gpu: base_gpu, offsets_gpu: base_gpu + offsets_at })
+    Some(LiveGpu {
+        slab, table_gpu: base_gpu, offsets_gpu: base_gpu + offsets_at,
+        directory_shift: directory.map_or(0, |(shift, _)| shift),
+    })
 }
 
 /// The bottom levels alive, as a top level's instance pass reads them: the table of (name,
@@ -6472,7 +6514,11 @@ fn record_jobs(
         let out_gpu = table.gpu;
         // SAFETY: an open list, live buffers.
         unsafe {
-            let constants = [job.count, table.live.entries, bias, 0];
+            // Per-list scratch uploads contain only the original arrays.
+            let directory = table.live.gpu.as_ref()
+                .filter(|gpu| gpu.slab.resource.is_some())
+                .map_or(0, |gpu| gpu.directory_shift);
+            let constants = [job.count, table.live.entries, bias, directory];
             l.list.SetComputeRoot32BitConstants(0, 4, constants.as_ptr().cast(), 0);
             l.list.SetComputeRootShaderResourceView(1, source - u64::from(bias));
             if bound_table != Some(addresses) {
@@ -7865,7 +7911,7 @@ void main(uint3 id : SV_DispatchThreadID) {
 /// offset of the entry's copy or [`NONE`]; instance i's goes to dword i of the instance array
 /// (u2), [`NONE`] for an instance that names no bottom level or one with no host structure.
 const INSTANCES: &str = r"
-cbuffer C : register(b0) { uint count; uint entries; uint bias; uint unused; };
+cbuffer C : register(b0) { uint count; uint entries; uint bias; uint directoryShift; };
 ByteAddressBuffer src : register(t0);
 ByteAddressBuffer table : register(t1);
 RWByteAddressBuffer outb : register(u0);
@@ -7889,13 +7935,24 @@ void main(uint3 id : SV_DispatchThreadID) {
     if (blas.x != 0u || blas.y != 0u) {
         uint lo = 0u;
         uint hi = entries;
+        // SM5.1: extract bits [shift, shift+6] across the uint2 boundary.
+        // The root constant is uniform and the last bin has a sentinel end.
+        [branch] if (directoryShift != 0u) {
+            uint shift = directoryShift - 1u;
+            uint key = shift >= 32u ? (blas.y >> (shift & 31u)) : (blas.x >> (shift & 31u));
+            if (shift > 25u && shift < 32u) key |= blas.y << ((32u - shift) & 31u);
+            uint2 bounds = copies.Load2(4u * (entries + (key & 127u)));
+            lo = bounds.x;
+            hi = bounds.y;
+        }
+        uint limit = hi;
         while (lo < hi) {
             uint mid = (lo + hi) / 2u;
             if (before(table.Load2(16u * mid), blas)) lo = mid + 1u; else hi = mid;
         }
         bool found = false;
         uint2 found_gpu = uint2(0u, 0u);
-        if (lo < entries) {
+        if (lo < limit) {
             uint4 entry = table.Load4(16u * lo);
             found = entry.x == blas.x && entry.y == blas.y;
             found_gpu = entry.zw;

@@ -219,6 +219,8 @@ float2 spvUnpackHalf2x16(uint value)
     return f16tof32(uint2(value & 0xffff, value >> 16));
 }
 
+#include "rt_bin_count.hlsli"
+
 void comp_main()
 {
     uint4 _152 = asuint(_65_m0[3u]);
@@ -11850,57 +11852,31 @@ void comp_main()
         _37679 = 65535u;
     }
     uint _37684 = min((((_172 + 320u) >> 5u) << 2u), 2147483584u);
-    // Each pass retires the first pending lane's bin, including the no-bin sentinel.
-    // A 32-lane wave therefore needs at most 32 passes.
-    bool pending_bin = true;
-    do
     {
-        if (pending_bin)
+        uint binCount = viceBinCount(_37679);
+        if (binCount != 0u)
         {
-            uint first_bin = WaveReadLaneFirst(_37679);
-            bool matches = first_bin == _37679;
-            if (first_bin != 65535u)
-            {
-                uint matching_lanes = WaveActiveBallot(matches).x;
-                if (firstbitlow(matching_lanes) == WaveGetLaneIndex())
-                {
-                    uint _37709 = first_bin * 4u;
-                    uint _37714 = asuint(asfloat(table_lists.Load<uint>((_37684 >> 2u) * 4 + 0)));
-                    uint _37722 = asuint(asfloat(view_shifts.Load<uint>((min((min(_37714, 2097151u) << 2u), 2147483584u) >> 2u) * 4 + 0)));
-                    uint _37723 = _37709 + _37722;
-                    uint _37731;
-                    heap_RWByteAddressBuffer(min(_37714, 999999u)).InterlockedAdd((min(((_37723 < _37722) ? _37709 : _37723), 2147483584u) >> 2u) * 4 + 0, countbits(matching_lanes), _37731);
-                }
-            }
-            pending_bin = !matches;
+            uint _37709 = _37679 * 4u;
+            uint _37714 = asuint(asfloat(table_lists.Load<uint>((_37684 >> 2u) * 4 + 0)));
+            uint _37722 = asuint(asfloat(view_shifts.Load<uint>((min((min(_37714, 2097151u) << 2u), 2147483584u) >> 2u) * 4 + 0)));
+            uint _37723 = _37709 + _37722;
+            uint _37731;
+            heap_RWByteAddressBuffer(min(_37714, 999999u)).InterlockedAdd((min(((_37723 < _37722) ? _37709 : _37723), 2147483584u) >> 2u) * 4 + 0, binCount, _37731);
         }
-    } while (WaveActiveAnyTrue(pending_bin));
+    }
     uint _37745 = min((((_172 + 448u) >> 5u) << 2u), 2147483584u);
-    // Each pass retires the first pending lane's bin, including the no-bin sentinel.
-    // A 32-lane wave therefore needs at most 32 passes.
-    bool pending_second_bin = true;
-    do
     {
-        if (pending_second_bin)
+        uint binCount = viceBinCount(_37678);
+        if (binCount != 0u)
         {
-            uint first_bin = WaveReadLaneFirst(_37678);
-            bool matches = first_bin == _37678;
-            if (first_bin != 65535u)
-            {
-                uint matching_lanes = WaveActiveBallot(matches).x;
-                if (firstbitlow(matching_lanes) == WaveGetLaneIndex())
-                {
-                    uint _37770 = first_bin * 4u;
-                    uint _37775 = asuint(asfloat(table_lists.Load<uint>((_37745 >> 2u) * 4 + 0)));
-                    uint _37783 = asuint(asfloat(view_shifts.Load<uint>((min((min(_37775, 2097151u) << 2u), 2147483584u) >> 2u) * 4 + 0)));
-                    uint _37784 = _37770 + _37783;
-                    uint _37792;
-                    heap_RWByteAddressBuffer(min(_37775, 999999u)).InterlockedAdd((min(((_37784 < _37783) ? _37770 : _37784), 2147483584u) >> 2u) * 4 + 0, countbits(matching_lanes), _37792);
-                }
-            }
-            pending_second_bin = !matches;
+            uint _37770 = _37678 * 4u;
+            uint _37775 = asuint(asfloat(table_lists.Load<uint>((_37745 >> 2u) * 4 + 0)));
+            uint _37783 = asuint(asfloat(view_shifts.Load<uint>((min((min(_37775, 2097151u) << 2u), 2147483584u) >> 2u) * 4 + 0)));
+            uint _37784 = _37770 + _37783;
+            uint _37792;
+            heap_RWByteAddressBuffer(min(_37775, 999999u)).InterlockedAdd((min(((_37784 < _37783) ? _37770 : _37784), 2147483584u) >> 2u) * 4 + 0, binCount, _37792);
         }
-    } while (WaveActiveAnyTrue(pending_second_bin));
+    }
 }
 
 [WaveSize(32)]

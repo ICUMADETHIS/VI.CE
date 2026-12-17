@@ -133,6 +133,8 @@ float2 spvUnpackHalf2x16(uint value)
     return f16tof32(uint2(value & 0xffff, value >> 16));
 }
 
+#include "rt_bin_count.hlsli"
+
 void comp_main()
 {
     uint4 _63 = asuint(_46_m0[2u]);
@@ -3966,48 +3968,17 @@ void comp_main()
     {
         heap_RWBuffer_float4(min(asuint(asfloat(table_lists.Load<uint>((min((((_81 + 320u) >> 5u) << 2u), 2147483584u) >> 2u) * 4 + 0))), 999999u))[min(((_146 << 7u) + _145), 134217727u)] = asfloat(_18893).xxxx;
     }
-    uint _18916 = min((((_81 + 256u) >> 5u) << 2u), 2147483584u);
-    uint _18920;
-    uint _18917 = 0u;
-    uint _18919 = 1u;
-    bool _18921;
-    for (;;)
     {
-        _18921 = 0u != _18919;
-        if (_18921)
+        uint binCount = viceBinCount(_18893);
+        if (binCount != 0u)
         {
-            uint _18922 = WaveReadLaneFirst(_18893);
-            bool _18923 = _18922 == _18893;
-            if (!(_18894 ? (!_18923) : true))
-            {
-                bool _18926 = _18894 && _18923;
-                uint _18928 = WaveActiveSum(uint(_18926));
-                if (firstbitlow(WaveActiveBallot(_18926).x) == countbits((WaveGetLaneIndex() >= 32u) ? 4294967295u : ((1u << (WaveGetLaneIndex() & 31u)) - 1u)))
-                {
-                    uint _18940 = _18922 * 4u;
-                    uint _18945 = asuint(asfloat(table_lists.Load<uint>((_18916 >> 2u) * 4 + 0)));
-                    uint _18953 = asuint(asfloat(view_shifts.Load<uint>((min((min(_18945, 2097151u) << 2u), 2147483584u) >> 2u) * 4 + 0)));
-                    uint _18954 = _18940 + _18953;
-                    uint _18962;
-                    heap_RWByteAddressBuffer(min(_18945, 999999u)).InterlockedAdd((min(((_18954 < _18953) ? _18940 : _18954), 2147483584u) >> 2u) * 4 + 0, _18928, _18962);
-                }
-            }
-            _18920 = 1u ^ uint(_18923);
-        }
-        else
-        {
-            _18920 = 0u;
-        }
-        uint _18918 = _18917 + 1u;
-        if ((countbits(WaveActiveBallot(0u != _18920).x) != 0u) && (_18918 < 4096u))
-        {
-            _18917 = _18918;
-            _18919 = _18920;
-            continue;
-        }
-        else
-        {
-            break;
+            uint _18916 = min((((_81 + 256u) >> 5u) << 2u), 2147483584u);
+            uint _18940 = _18893 * 4u;
+            uint _18945 = asuint(asfloat(table_lists.Load<uint>((_18916 >> 2u) * 4 + 0)));
+            uint _18953 = asuint(asfloat(view_shifts.Load<uint>((min((min(_18945, 2097151u) << 2u), 2147483584u) >> 2u) * 4 + 0)));
+            uint _18954 = _18940 + _18953;
+            uint _18962;
+            heap_RWByteAddressBuffer(min(_18945, 999999u)).InterlockedAdd((min(((_18954 < _18953) ? _18940 : _18954), 2147483584u) >> 2u) * 4 + 0, binCount, _18962);
         }
     }
 }

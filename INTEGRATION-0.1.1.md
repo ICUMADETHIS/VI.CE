@@ -50,6 +50,17 @@ The only available session log was recorded before d296ebe. It covers about 31 s
 - In hitch logs, `thin_inline_ms` measures command translation by the submitter and `thin_sleep_ms` measures its condition-variable waits, including wake and lock reacquisition. Both are contained in `thin_wait_ms`. The remaining time includes scheduling, closing lists, resolving handles and lock contention.
 - No shader replacements, graphics settings, presentation timing, display resolution or frame generation options changed in this revision.
 
+## GPU work after e2ae45e
+
+The change targets the cost of grouping ray hits and preparing instance descriptors. The available 31-second sample predates these changes and has no per-pass GPU timings. No runtime or benchmark results are available.
+
+- Six reflection V-buffer variants use a wave match for each of their two material counters. Each group of matching active lanes elects one writer. The no-material value 65535 still contributes zero. Ray traversal, candidate limits, material selection and the hit output stay the same.
+- Eight lighting-probe variants share the same counting helper. The four 64-thread variants now reduce independently in two 32-lane waves. The additive counters can receive two writes for a shared bin, in exchange for eliminating a group-wide loop and its barriers. The original counter values were never consumed.
+- The GPU instance pass can use a 516-byte directory after the geometry offsets. For at least 2,048 sorted bottom-level structures, the CPU partitions by the top seven varying bits of the address. A GPU lookup reads the two bounds, searches that interval and still checks the complete 64-bit address. Small tables, tables with more than half the entries in one bucket, and scratch uploads use the original whole-table search.
+- The Windows renderer compiles the instance preparation shader at runtime. The standalone replacement shaders are compiled when building the renderer. Changing the replacement pack changes the warm pipeline identity, so the next startup may prepare pipelines again.
+
+No change to resolution, sample counts, ray distance, denoising, reflection grid, lighting tiers, frame generation or the FPS cap.
+
 ## Differences from 0.1.0
 
 VODKA 0.7.7 now owns descriptor reuse, command submission and buffer allocation. The previous experimental ReBAR direct mapping, separate asynchronous RT build queue, descriptor batch and submission index paths are retired in this branch. Early submission uses the upstream send-as-prepared option. VI.CE retains local shadow isolation, real-frame pacing, NED lighting and texture overrides, startup pipeline prediction and custom overlays.

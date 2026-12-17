@@ -28,12 +28,12 @@ include!(concat!(env!("OUT_DIR"), "/shipped_shaders.rs"));
 
 pub(crate) const SHADOW_OD: &str = "nvidia-od/191ecaed66eea3b1.compute.dxil";
 
-// VI.CE 0.1.1 combined bounce and local shadows. Upstream changed 6871d6e4b3ac9a10 and
+// VI.CE 0.1.1 bounce, local shadows, reflections and probes. Upstream changed 6871d6e4b3ac9a10 and
 // added 6f225b641c5b0708). Pin one digest over the sorted release manifest
 // (name, NUL, binary SHA-256), including the guarded variant. Regenerate with
 // bundled_shader_fingerprint when shipping changed replacements, then update
 // SHADER_PACK_MANIFEST_SHA256. Launcher-only builds never read Cargo's DXC outputs.
-const SHADER_PACK_SHA256: &str = "7654f9608c0db0e29e3a43806546005a05b33e5f8477ad764b85206741a18523";
+const SHADER_PACK_SHA256: &str = "423266b233479346c3a97e6cfd412581e22ffcc8d805bb39ab7d83d38e3eb7c6";
 
 // Digest of the manifest names SHADER_PACK_SHA256 was generated for. A change
 // to shaders/replace fails shader_pack_digest_matches_manifest until the pack

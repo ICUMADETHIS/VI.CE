@@ -82,8 +82,8 @@
 //   its descriptor table s5 +0x40 (0x38); readfirstlane 0x58), the word _754 the path picks from
 //   cb +0x2C4 (s24 or s25 by s62 = (s6 == 1), 0x2D0, 0x308-0x374; readfirstlane 0x398) and the
 //   mask _800 (0xC5 or 0xD5 by s7 = (s6 == 2), 0x2DC-0x304, 0x390, 0x430; readfirstlane 0x46C).
-//   Of the three left, two are the title's: the loops after the paths that add each bin's count of
-//   lanes once a wave (WaveReadLaneFirst of the lane's bin and WaveActiveBallot; console
+//   Of the three left, two are the title's: the counters after the paths that add each bin's count of
+//   lanes once a wave (WaveMatch on the material bin; console
 //   0x61C0-0x62CC and 0x6320-0x642C) pass data between lanes. The third, the translation's lane id
 //   _163 from the first lane's thread index (the console compares its v0 at 0x68), has a thread id
 //   for its root and stays;
@@ -239,6 +239,8 @@ float2 spvUnpackHalf2x16(uint value)
 {
     return f16tof32(uint2(value & 0xffff, value >> 16));
 }
+
+#include "rt_bin_count.hlsli"
 
 void comp_main()
 {
@@ -8525,60 +8527,34 @@ void comp_main()
         _15777 = 65535u;
         _15778 = 65535u;
     }
-    // Each pass retires the first pending lane's bin, including the no-bin sentinel.
-    // A 32-lane wave therefore needs at most 32 passes.
-    bool pending_bin = true;
-    do
     {
-        if (pending_bin)
+        uint binCount = viceBinCount(_15778);
+        if (binCount != 0u)
         {
-            uint first_bin = WaveReadLaneFirst(_15778);
-            bool matches = first_bin == _15778;
-            if (first_bin != 65535u)
-            {
-                uint matching_lanes = WaveActiveBallot(matches).x;
-                if (firstbitlow(matching_lanes) == WaveGetLaneIndex())
-                {
-                    uint _15807 = first_bin * 4u;
-                    uint tl_169_352 = table_lists.Load<uint>(((((_169 + 352u) >> 5u) << 2u) >> 2u) * 4 + 0);
-                    uint s_169_352 = min(tl_169_352, 999999u);
-                    RWByteAddressBuffer h_RWByteAddressBuffer_169_352 = heap_RWByteAddressBuffer(s_169_352);
-                    uint sh_169_352 = view_shifts.Load<uint>((min((min(tl_169_352, 2097151u) << 2u), 2147483584u) >> 2u) * 4 + 0);
-                    uint _15821 = _15807 + sh_169_352;
-                    uint _15829;
-                    h_RWByteAddressBuffer_169_352.InterlockedAdd((min(((_15821 < sh_169_352) ? _15807 : _15821), 2147483584u) >> 2u) * 4 + 0, countbits(matching_lanes), _15829);
-                }
-            }
-            pending_bin = !matches;
+            uint _15807 = _15778 * 4u;
+            uint tl_169_352 = table_lists.Load<uint>(((((_169 + 352u) >> 5u) << 2u) >> 2u) * 4 + 0);
+            uint s_169_352 = min(tl_169_352, 999999u);
+            RWByteAddressBuffer h_RWByteAddressBuffer_169_352 = heap_RWByteAddressBuffer(s_169_352);
+            uint sh_169_352 = view_shifts.Load<uint>((min((min(tl_169_352, 2097151u) << 2u), 2147483584u) >> 2u) * 4 + 0);
+            uint _15821 = _15807 + sh_169_352;
+            uint _15829;
+            h_RWByteAddressBuffer_169_352.InterlockedAdd((min(((_15821 < sh_169_352) ? _15807 : _15821), 2147483584u) >> 2u) * 4 + 0, binCount, _15829);
         }
-    } while (WaveActiveAnyTrue(pending_bin));
-    // Each pass retires the first pending lane's bin, including the no-bin sentinel.
-    // A 32-lane wave therefore needs at most 32 passes.
-    bool pending_second_bin = true;
-    do
+    }
     {
-        if (pending_second_bin)
+        uint binCount = viceBinCount(_15777);
+        if (binCount != 0u)
         {
-            uint first_bin = WaveReadLaneFirst(_15777);
-            bool matches = first_bin == _15777;
-            if (first_bin != 65535u)
-            {
-                uint matching_lanes = WaveActiveBallot(matches).x;
-                if (firstbitlow(matching_lanes) == WaveGetLaneIndex())
-                {
-                    uint _15868 = first_bin * 4u;
-                    uint tl_169_480 = table_lists.Load<uint>(((((_169 + 480u) >> 5u) << 2u) >> 2u) * 4 + 0);
-                    uint s_169_480 = min(tl_169_480, 999999u);
-                    RWByteAddressBuffer h_RWByteAddressBuffer_169_480 = heap_RWByteAddressBuffer(s_169_480);
-                    uint sh_169_480 = view_shifts.Load<uint>((min((min(tl_169_480, 2097151u) << 2u), 2147483584u) >> 2u) * 4 + 0);
-                    uint _15882 = _15868 + sh_169_480;
-                    uint _15890;
-                    h_RWByteAddressBuffer_169_480.InterlockedAdd((min(((_15882 < sh_169_480) ? _15868 : _15882), 2147483584u) >> 2u) * 4 + 0, countbits(matching_lanes), _15890);
-                }
-            }
-            pending_second_bin = !matches;
+            uint _15868 = _15777 * 4u;
+            uint tl_169_480 = table_lists.Load<uint>(((((_169 + 480u) >> 5u) << 2u) >> 2u) * 4 + 0);
+            uint s_169_480 = min(tl_169_480, 999999u);
+            RWByteAddressBuffer h_RWByteAddressBuffer_169_480 = heap_RWByteAddressBuffer(s_169_480);
+            uint sh_169_480 = view_shifts.Load<uint>((min((min(tl_169_480, 2097151u) << 2u), 2147483584u) >> 2u) * 4 + 0);
+            uint _15882 = _15868 + sh_169_480;
+            uint _15890;
+            h_RWByteAddressBuffer_169_480.InterlockedAdd((min(((_15882 < sh_169_480) ? _15868 : _15882), 2147483584u) >> 2u) * 4 + 0, binCount, _15890);
         }
-    } while (WaveActiveAnyTrue(pending_second_bin));
+    }
 }
 
 [WaveSize(32)]

@@ -220,8 +220,8 @@ fn replacement_inputs() {
             section(build, "fn compile(", "fn stage_replacements(").to_owned(),
             section(build, "fn replacements()", "compile_pending(jobs,").to_owned(),
         ]),
-        // Includes the local shadow sampling and filter changes pinned below.
-        "e57e1f263c1e36cadeb70eefc73b2bd0e3ef118950391eccd5985beddb6faa00",
+        // Includes the reflection and probe shader wave reductions.
+        "a4da1bdfd922e320544800ae0c936d824f16c8e0233f171c4621b178d38ba3ed",
     );
 }
 
