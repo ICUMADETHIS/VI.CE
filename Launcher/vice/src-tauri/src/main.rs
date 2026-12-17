@@ -77,7 +77,7 @@ fn shader_check_catches_missing_and_mixed_sidecars() {
 }
 
 #[test]
-#[ignore = "Set VICE_BENCH_APP to the staged 0.7.6 test installation"]
+#[ignore = "Set VICE_BENCH_APP to the staged 0.7.7 test installation"]
 fn installed_test_runtime_and_settings() -> Result<()> {
     let base = PathBuf::from(std::env::var_os("VICE_BENCH_APP").unwrap());
     let config = Config::load(&base)?;
@@ -85,7 +85,7 @@ fn installed_test_runtime_and_settings() -> Result<()> {
     ensure!(config.paths.data_dir == base.join("data"));
     ensure!(config.paths.cache_dir == base.join("cache"));
     ensure!(config.paths.shader_replace == base.join("bin/shader-replace"));
-    verify_shader_pack(&config.paths.shader_replace, include_str!("../shaders-076.sha256"))?;
+    verify_shader_pack(&config.paths.shader_replace, include_str!("../shaders-077.sha256"))?;
     let audit = pcsetup::audit_shader_replace(&config.paths.shader_replace);
     ensure!(audit.foreign_files.is_empty() && audit.vodka_files == 181);
     let values = settings::load(&config.paths.data_dir)?;
@@ -109,7 +109,7 @@ fn verify_local_game_location() -> Result<()> {
     validate_path("gameDir", &cfg.paths.game_dir)?;
     ensure!(cfg.paths.game_dir.join("appdata0.rpf").is_file());
     validate_path("larpExe", &cfg.paths.larp_exe)?;
-    verify_shader_pack(&cfg.paths.shader_replace, include_str!("../shaders-076.sha256"))?;
+    verify_shader_pack(&cfg.paths.shader_replace, include_str!("../shaders-077.sha256"))?;
     looks::checked_runtime(&base, &cfg, looks::Look::Estuary)?;
     Ok(())
 }
@@ -183,7 +183,7 @@ async fn bootstrap(state: State<'_, Launcher>) -> Reply<Bootstrap> {
         let needs_game = validate_path("gameDir", &config.paths.game_dir).is_err();
         validate_path("larpExe", &config.paths.larp_exe)?;
         if config.paths.shader_replace == state.base.join("bin/shader-replace") {
-            verify_shader_pack(&config.paths.shader_replace, include_str!("../shaders-076.sha256"))?;
+            verify_shader_pack(&config.paths.shader_replace, include_str!("../shaders-077.sha256"))?;
         }
         let values = settings::load(&config::data_dir(&config.paths.data_dir)?)?;
         let gpu_recovery = process::last_gpu_failure(&state.base.join("logs/launcher.log"));

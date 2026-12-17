@@ -229,3 +229,8 @@ body.playing *{animation:none!important;transition:none!important}
 .playtime svg{width:16px;height:16px;color:var(--accent)}
 #playtime{font-variant-numeric:tabular-nums;color:#fff7fa;font-weight:700}
 @media(max-width:900px){.playtime{gap:5px;font-size:11px}.strip{gap:6px}}
+
+body.quietPlay, body.quietPlay *, body.quietPlay *::before, body.quietPlay *::after {
+  animation-play-state: paused !important;
+  transition: none !important;
+}

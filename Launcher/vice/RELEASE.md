@@ -1,6 +1,10 @@
-# VI.CE 0.1.0
+# VI.CE 0.1.1
 
 **No game files are bundled with this launcher.** You need your own installed copy of the game.
+
+## Test build
+
+The first run can rebuild shaders and pipelines. Allow that work to finish. Read priority is off by default. Full reflections require a restart and increase GPU load. Leave neural textures off with the standard runtime.
 
 ## Getting started
 

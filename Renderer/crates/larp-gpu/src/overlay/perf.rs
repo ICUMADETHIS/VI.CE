@@ -853,6 +853,13 @@ mod sampler {
                     rows.push(line("shared", format!("{:.1} / {:.1} GB", gb(g[1][1]), gb(g[1][0])), tone));
                 }
             }
+            #[cfg(feature = "ntc")]
+            if let Some(ntc) = crate::ntc::overlay_stats() {
+                rows.push(line("NTC queried", ntc.queried.to_string(), Tone::Value));
+                rows.push(line("NTC converted", ntc.converted.to_string(), Tone::Value));
+                let saved_mb = ntc.saved_bytes as f64 / f64::from(1u32 << 20);
+                rows.push(line("NTC saved est.", format!("{saved_mb:.1} MB"), Tone::Value));
+            }
             // Reflex 2 Frame Warp metrics (only shown in the expanded panel when enabled).
             if let Some(fw) = crate::framewarp::overlay_stats() {
                 for (label, value, tone) in framewarp_rows(fw) {
@@ -865,10 +872,24 @@ mod sampler {
             let [made, loaded, making, waiting] = crate::pipeline::host_counts();
             rows.push(line("pipelines", format!("{}", made + loaded), Tone::Value));
             if waiting > 0 {
-                rows.push(line("compiling", format!("{making} now, {} queued", waiting.saturating_sub(making)), Tone::Fixed));
+                rows.push(pipeline_progress(making, waiting));
             }
             Panel { columns: COLUMNS, rows }
         }
+    }
+
+    fn pipeline_progress(making: u64, waiting: u64) -> Row {
+        let queued = waiting.saturating_sub(making);
+        let label = "in progress";
+        let room = usize::from(COLUMNS) - label.len() - 1;
+        let mut value = format!("{making} now, {queued} queued");
+        if value.len() > room {
+            value = format!("{making} + {queued} queued");
+        }
+        if value.len() > room {
+            value = if waiting > 999_999_999 { "999M+ left".into() } else { format!("{waiting} left") };
+        }
+        line(label, value, Tone::Fixed)
     }
 
     /// What limits the frame rate (`super::super::advisor`): the figure,
@@ -988,6 +1009,22 @@ mod sampler {
                     for span in &row.spans {
                         assert!(span.column as usize + span.text.chars().count() <= COLUMNS as usize, "{d:?}");
                     }
+                }
+            }
+        }
+
+        #[test]
+        fn pipeline_queue_fits_the_expanded_panel() {
+            for waiting in [42, 123_456, u64::MAX] {
+                let row = pipeline_progress(2, waiting);
+                let [label, value] = row.spans.as_slice() else { panic!("expected label and value") };
+                assert_eq!(label.text, "in progress");
+                assert!(label.text.len() < usize::from(value.column));
+                assert_eq!(usize::from(value.column) + value.text.len(), usize::from(COLUMNS));
+                if waiting == 42 {
+                    assert_eq!(value.text, "2 now, 40 queued");
+                } else if waiting == 123_456 {
+                    assert_eq!(value.text, "2 + 123454 queued");
                 }
             }
         }

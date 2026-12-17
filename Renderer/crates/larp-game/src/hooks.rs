@@ -425,6 +425,10 @@ pub struct CopyBack {
     /// `tex_water_query_readback_step_q` (state 3): a query target's address,
     /// read right after.
     pub query_read: CallSite,
+    /// Direct calls of `LinearLayout::Init(layout, &item->desc)` where `rdx` is
+    /// `item + 8` and the reader indexes `item + 0x18` directly via
+    /// `LinearLayout::vt+0x10` (image export, full JPEG `GA411`, cropped JPEG `GA811`).
+    pub linear_layout_inits: [CallSite; 3],
     pub calls: CopyBackCalls,
     pub globals: CopyBackGlobals,
     /// The read points the check judges: `tex_water_region_map_sample_q(query,
@@ -468,6 +472,37 @@ pub struct RainHeightRange {
     pub range_at: usize,
 }
 
+/// Fixed instance array and its sole append routine (#2700, @sanleesam #3217).
+#[derive(Debug, Clone, Copy)]
+pub struct InstanceList {
+    pub add: Function,
+    /// Start of the 32-byte records, relative to the image.
+    pub first: usize,
+    /// RVA of the next-record pointer immediately after the array.
+    pub end_at: usize,
+}
+
+/// The room of the record pool ([`RecordPool`]): where the title keeps its
+/// extent, laid out once behind the frame heaps of one memory region.
+#[derive(Debug, Clone, Copy)]
+pub struct RecordRoom {
+    /// The call of the function that lays the frame heaps out; the pool is
+    /// made from the extent after it returns.
+    pub laid_out: CallSite,
+    /// Offsets in the image: the records' address (u64) and their size in
+    /// bytes (u32).
+    pub records: usize,
+    pub bytes: usize,
+    /// The region's address and its size in bytes (u64 each). The records
+    /// are the last thing the title puts in it.
+    pub region: usize,
+    pub region_size: usize,
+    /// A record's size, and the most bytes the title makes the pool for:
+    /// an index has 17 bits, all of them set is the end of the free list.
+    pub record: usize,
+    pub most: usize,
+}
+
 /// Title functions the copy-back replacements call, by offset in the image.
 #[derive(Debug, Clone, Copy)]
 pub struct CopyBackCalls {
@@ -497,6 +532,8 @@ pub struct CopyBackCalls {
     pub cmdlist_begin: usize,
     /// `j_j_xmem_free_any_allocator_0(memory)`.
     pub free: usize,
+    /// `tex_linear_layout_init_q(layout, desc)` (`0x141F7A220`).
+    pub linear_layout_init: usize,
 }
 
 /// Title globals and offsets the copy-back replacements read.
@@ -1249,6 +1286,8 @@ pub struct Hooks {
     pub video_planes: Option<VideoPlanes>,
     pub heap_events: Option<HeapEvents>,
     pub rain_height_range: Option<RainHeightRange>,
+    pub instance_list: Option<InstanceList>,
+    pub record_room: Option<RecordRoom>,
     pub speech: Option<Speech>,
     pub spatial_audio_init: Option<SpatialAudioInit>,
     /// Send the mixer's zero-output branch through the stream manager's lock release.
@@ -1756,6 +1795,11 @@ const HOOKS: &[Hooks] = &[Hooks {
         // push rsi, rdi, rbx; sub rsp, 30h.
         query_item_create: Function { rva: 0x292_60E0, entry: &[0x56, 0x57, 0x53, 0x48, 0x83, 0xEC, 0x30], rip_relative: &[] },
         query_read: CallSite { rva: 0x149_1356, bytes: [0xE8, 0xE5, 0x15, 0xB4, 0x03] },
+        linear_layout_inits: [
+            CallSite { rva: 0x249_ABBA, bytes: [0xE8, 0x61, 0xF6, 0xAD, 0xFF] },
+            CallSite { rva: 0x249_C28C, bytes: [0xE8, 0x8F, 0xDF, 0xAD, 0xFF] },
+            CallSite { rva: 0x249_C75B, bytes: [0xE8, 0xC0, 0xDA, 0xAD, 0xFF] },
+        ],
         calls: CopyBackCalls {
             bits_per_element: 0x4D9_F3C0,
             thread_id: 0x63F0,
@@ -1768,6 +1812,7 @@ const HOOKS: &[Hooks] = &[Hooks {
             gpu_address: 0x4EC_C8F0,
             cmdlist_begin: 0x18_8430,
             free: 0x4D9_C130,
+            linear_layout_init: 0x1F7_A220,
         },
         globals: CopyBackGlobals {
             region_map_layout: 0x7EC_8940,
@@ -1965,6 +2010,24 @@ const HOOKS: &[Hooks] = &[Hooks {
         },
         draw_record_at: 0x60,
         draw_record: 92,
+    }),
+    instance_list: Some(InstanceList {
+        add: Function {
+            rva: 0x25E_6310,
+            entry: &[0x56, 0x57, 0x53, 0xB8, 0x20, 0x00, 0x00, 0x00],
+            rip_relative: &[],
+        },
+        first: 0x940_BFF0,
+        end_at: 0x957_F170,
+    }),
+    record_room: Some(RecordRoom {
+        laid_out: CallSite { rva: 0xCB_A720, bytes: [0xE8, 0x4B, 0xDA, 0x00, 0x00] },
+        records: 0x77A_E2F8,
+        bytes: 0x77A_E300,
+        region: 0x77A_EB08,
+        region_size: 0x77A_EB18,
+        record: 48,
+        most: 0x5F_FFFF,
     }),
     rain_height_range: Some(RainHeightRange {
         // push rsi, rdi; sub rsp, 38h.
@@ -2324,6 +2387,43 @@ pub fn hooks(blake3_hex: &str) -> Option<&'static Hooks> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn photo_layout_sites_call_the_same_retail_initializer() {
+        let copy = retail().copy_back.unwrap();
+        assert_eq!(copy.calls.linear_layout_init, 0x1F7_A220);
+        assert_eq!(copy.linear_layout_inits.map(|s| s.rva), [0x249_ABBA, 0x249_C28C, 0x249_C75B]);
+        for site in copy.linear_layout_inits {
+            assert_eq!(site.bytes[0], 0xE8);
+            let delta = i32::from_le_bytes(site.bytes[1..].try_into().unwrap());
+            assert_eq!((site.rva + 5).checked_add_signed(delta as isize), Some(copy.calls.linear_layout_init));
+        }
+        assert_eq!(copy.query_read.rva, 0x149_1356);
+        assert!(hooks(&retail().blake3[..63]).and_then(|h| h.copy_back).is_none());
+    }
+
+    #[test]
+    fn instance_list_requires_the_complete_retail_hash() {
+        let hash = retail().blake3;
+        let list = hooks(hash).unwrap().instance_list.unwrap();
+        assert!(hooks(&hash[..63]).is_none());
+        assert!(hooks(&format!("{hash}0")).is_none());
+        assert!(hooks(&format!("0{}", &hash[1..])).is_none());
+        assert_eq!(list.add.rva, 0x25E_6310);
+        assert_eq!(list.add.entry, [0x56, 0x57, 0x53, 0xB8, 32, 0, 0, 0]);
+        assert!(list.add.rip_relative.is_empty());
+        assert_eq!(list.end_at - list.first, 47_500 * 32);
+    }
+
+    #[test]
+    fn record_room_names_the_frame_heaps_layout() {
+        let room = hooks(retail().blake3).unwrap().record_room.unwrap();
+        let [op, rel @ ..] = room.laid_out.bytes;
+        assert_eq!(op, 0xE8);
+        assert_eq!((room.laid_out.rva + 5).checked_add_signed(i32::from_le_bytes(rel) as isize), Some(0xCC_8170));
+        // The title's own limit: one record short of the index that ends its free list.
+        assert_eq!(room.most / room.record, 0x1_FFFF);
+    }
 
     #[test]
     fn weather_hook_table_is_consistent() {

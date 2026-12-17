@@ -9,9 +9,10 @@
 //! are final and that no list still to run depends on as they were (the
 //! fed graphics heap, buffer objects, taken buffers, the pieces' bytes)
 //! go to the copy queue (`crate::host::Host::copy_send`, `pieces_send`);
-//! every submission's
-//! queue goes behind its fence, and neither host queue waits for the other
-//! on their account. Everything else of the layer's own that goes to the
+//! every submission's queue goes behind its fence. Optional fed-heap
+//! scatter writes the same disjoint ranges on graphics without waiting
+//! for compute. Later compute submissions wait for its graphics mark.
+//! Everything else of the layer's own that goes to the
 //! card ahead of a submission's lists (the readback objects' bytes,
 //! textures, the sends to copies in the card's memory, the card copies
 //! between host copies) goes to [`GRAPHICS`],
@@ -49,7 +50,7 @@
 //!   layout changes the title's barriers state order nothing here: they
 //!   stand where they stand on the console (`crate::barriers`), and the
 //!   title orders them by its fences;
-//! - the layer's sends to the graphics queue: one goes behind every
+//! - potentially aliasing sends to the graphics queue go behind every
 //!   compute flight the card may still run (what their shaders read
 //!   through views picked from a heap is not tracked); compute lists go
 //!   behind every send before them (the graphics queue's fence is
@@ -66,7 +67,6 @@
 
 use windows::Win32::Graphics::Direct3D12::{
     D3D12_COMMAND_LIST_TYPE, D3D12_COMMAND_LIST_TYPE_COMPUTE, D3D12_COMMAND_LIST_TYPE_DIRECT,
-    D3D12_COMMAND_QUEUE_PRIORITY_HIGH, D3D12_COMMAND_QUEUE_PRIORITY_NORMAL,
 };
 
 /// The host queue of the title's graphics queue, of the layer's own sends,
@@ -108,44 +108,6 @@ pub(crate) fn compute_type() -> D3D12_COMMAND_LIST_TYPE {
         D3D12_COMMAND_LIST_TYPE_COMPUTE
     } else {
         D3D12_COMMAND_LIST_TYPE_DIRECT
-    }
-}
-
-fn parse_compute_high_prio(raw: Option<&str>, async_on: bool) -> bool {
-    async_on
-        && raw
-            .map(str::trim)
-            .is_some_and(|v| v.eq_ignore_ascii_case("1")
-                || v.eq_ignore_ascii_case("on")
-                || v.eq_ignore_ascii_case("true")
-                || v.eq_ignore_ascii_case("yes"))
-}
-
-/// `VODKA_COMPUTE_HIGH_PRIO=1` (default off): create the host async compute
-/// command queue with `D3D12_COMMAND_QUEUE_PRIORITY_HIGH` (`100`) instead of
-/// normal priority. Only applies when [`async_compute`] is enabled.
-pub(crate) fn compute_high_prio() -> bool {
-    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *ON.get_or_init(|| {
-        let on = parse_compute_high_prio(
-            std::env::var("VODKA_COMPUTE_HIGH_PRIO").ok().as_deref(),
-            async_compute(),
-        );
-        if on {
-            tracing::info!(
-                "host queues: async compute queue priority HIGH (VODKA_COMPUTE_HIGH_PRIO=1)"
-            );
-        }
-        on
-    })
-}
-
-/// The D3D12 command queue priority for host queue [`COMPUTE`].
-pub(crate) fn compute_priority() -> i32 {
-    if compute_high_prio() {
-        D3D12_COMMAND_QUEUE_PRIORITY_HIGH.0
-    } else {
-        D3D12_COMMAND_QUEUE_PRIORITY_NORMAL.0
     }
 }
 
@@ -297,12 +259,35 @@ fn count(queue: usize, at: usize) {
     COUNTS[queue][at].fetch_add(1, std::sync::atomic::Ordering::Relaxed);
 }
 
-/// A submission is prepared for host queue `queue` (diagnostics).
+static LAST_COMPUTE_FRAME: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(u64::MAX);
+
+fn recent_compute(frame: u64, last: u64) -> bool {
+    frame.checked_sub(last).is_some_and(|age| age <= 4)
+}
+
+/// Expose the upload fence ahead of title work only while compute is active.
+pub(crate) fn split_async_prelude() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| async_compute() && !std::env::var("LARP_ASYNC_PRELUDE_SPLIT")
+        .is_ok_and(|v| matches!(v.trim().to_ascii_lowercase().as_str(), "0" | "off" | "false" | "no")))
+        && recent_compute(crate::frame::current(), LAST_COMPUTE_FRAME.load(std::sync::atomic::Ordering::Relaxed))
+}
+
+#[test]
+fn async_prelude_requires_recent_compute() {
+    assert!(!recent_compute(0, u64::MAX));
+    assert!(recent_compute(0, 0));
+    assert!(recent_compute(12, 8));
+    assert!(!recent_compute(13, 8));
+}
+
+/// A submission is prepared for host queue `queue`.
 pub(crate) fn submitted(queue: usize) {
+    if queue == COMPUTE {
+        LAST_COMPUTE_FRAME.store(crate::frame::current(), std::sync::atomic::Ordering::Relaxed);
+    }
     #[cfg(feature = "diagnostics")]
     count(queue, 0);
-    #[cfg(not(feature = "diagnostics"))]
-    let _ = queue;
 }
 
 /// A submission's lists went to host queue `queue`; `beside`: the other
@@ -531,26 +516,4 @@ pub(crate) fn line(frames: f64) {
         u[GRAPHICS][2],
         u[COMPUTE][2],
     );
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn compute_high_prio_parsing() {
-        assert!(!parse_compute_high_prio(None, true));
-        assert!(!parse_compute_high_prio(Some(""), true));
-        assert!(!parse_compute_high_prio(Some("0"), true));
-        assert!(!parse_compute_high_prio(Some("false"), true));
-        assert!(!parse_compute_high_prio(Some("off"), true));
-        assert!(parse_compute_high_prio(Some("1"), true));
-        assert!(parse_compute_high_prio(Some(" true "), true));
-        assert!(parse_compute_high_prio(Some("ON"), true));
-        assert!(parse_compute_high_prio(Some("yes"), true));
-        // Requires async compute to be active.
-        assert!(!parse_compute_high_prio(Some("1"), false));
-        assert_eq!(D3D12_COMMAND_QUEUE_PRIORITY_HIGH.0, 100);
-        assert_eq!(D3D12_COMMAND_QUEUE_PRIORITY_NORMAL.0, 0);
-    }
 }

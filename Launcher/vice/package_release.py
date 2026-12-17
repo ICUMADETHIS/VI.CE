@@ -16,15 +16,18 @@ def build(dest, installed, renderer, license_path):
         out.parent.mkdir(parents=True, exist_ok=True)
         shutil.copyfile(src, out)
     put(HERE/'src-tauri/target/release/vice-launcher.exe', 'VI.CE.exe')
-    (dest/'VI.CE.portable').write_text('0.1.0\n')
+    (dest/'VI.CE.portable').write_text('0.1.1\n')
     put(HERE/'RELEASE.md', 'Readme.md')
     put(HERE/'BUILD.md', 'Notices/Build.md')
     put(renderer/'LICENSE','LICENSE.txt')
     put(license_path,'Notices/ReShade-LICENSE.txt')
-    put(installed/'bin/sdl3-license.txt','Notices/SDL3.txt')
-    put(installed/'bin/D3D12/LICENSE.txt','Notices/DirectX.txt')
+    def notice(original, name):
+        source = installed / original
+        put(source if source.is_file() else installed/'Notices'/name, 'Notices/'+name)
+    notice('bin/sdl3-license.txt', 'SDL3.txt')
+    notice('bin/D3D12/LICENSE.txt', 'DirectX.txt')
     for file in ('D3D12MA-LICENSE.txt','D3D12MA-NOTICES.txt','VI-Ultrawide-CREDITS.txt'):
-        put(installed/'bin/licenses'/file, 'Notices/'+file)
+        notice('bin/licenses/'+file, file)
     for root in ['Colour','bin']:
         put(renderer/'target/x86_64-pc-windows-msvc/release/vodka.exe',root+'/ViceRuntime.exe')
         for name in ['SDL3.dll','D3D12/D3D12Core.dll']:
@@ -34,15 +37,16 @@ def build(dest, installed, renderer, license_path):
         for path in (HERE/'effects').glob(pattern):
             put(path, Path('Colour')/path.relative_to(HERE/'effects'))
     put(HERE/'release-bindings.ini','bin/bindings.ini')
-    for line in (HERE/'src-tauri/shaders-076.sha256').read_text().splitlines():
+    for line in (HERE/'src-tauri/shaders-077.sha256').read_text().splitlines():
         expected,name=line.split('  ',1)
-        src=installed/'bin/shader-replace'/name
-        assert hashlib.sha256(src.read_bytes()).hexdigest()==expected, name
+        src=renderer/'target/shader-replace'/name
+        if hashlib.sha256(src.read_bytes()).hexdigest()!=expected:
+            raise ValueError(f"Renderer shader differs from the pinned manifest: {name}")
         put(src,'bin/shader-replace/'+name)
     for directory in ['data','cache','logs']:
         (dest/directory).mkdir()
     (dest/'Notices/Upstream.txt').write_text(
-        "VI.CE 0.1.0 includes modified VODKA 0.7.6 by skuza and contributors.\n"
+        "VI.CE 0.1.1 includes modified VODKA 0.7.7 by skuza and contributors.\n"
         "https://github.com/skuza-oss/vodka\nGNU GPL v3. See LICENSE.txt and corresponding source.\n"
         "Changes include the launcher interface, packaging, rendering, overlays and NED Vision.\n"
         "ReShade by Patrick Mours and contributors. https://github.com/crosire/reshade\n"
@@ -51,15 +55,16 @@ def build(dest, installed, renderer, license_path):
 
 
 def archive(dest, renderer):
+    # Each source tree is a subdirectory of the VI.CE Git repository.
     # Separate source archives keep personal saves, caches and old test builds out.
     for root, name, paths in [(renderer,'Renderer',[]),(HERE.parent,'Launcher',
             ['vice/ui','vice/src-tauri','vice/effects','vice/RELEASE.md','vice/BUILD.md','vice/release-bindings.ini',
              'vice/package_release.py','vice/graphics.test.cjs','vice/settings.test.cjs',
-             'vice/colour.test.cjs','vice/modes.test.cjs','crates/larp-game','crates/larp-hle/src/modules/xgamesave/layout.rs',
+             'vice/colour.test.cjs','vice/modes.test.cjs','crates/larp-game','crates/larp-gpu/src/retired_shaders.rs','crates/larp-hle/src/modules/xgamesave/layout.rs',
              'shaders/replace','LICENSE'])]:
         path=dest/'Source'/(name+'.zip')
         path.parent.mkdir(exist_ok=True)
-        subprocess.run(['git','archive','--format=zip','--output',str(path),'HEAD',*paths],cwd=root,check=True)
+        subprocess.run(['git','archive','--format=zip','--output',str(path),'HEAD:'+root.name,*paths],cwd=root,check=True)
     files=sorted(p for p in dest.rglob('*') if p.is_file())
     for f in files:
         rel=f.relative_to(dest)
@@ -67,7 +72,7 @@ def archive(dest, renderer):
         assert f.name!='launcher-config.json' and f.suffix.lower() not in ('.log','.pdb','.asi')
     sums=dest/'SHA256SUMS.txt'
     sums.write_text(''.join(hashlib.sha256(p.read_bytes()).hexdigest()+'  '+p.relative_to(dest).as_posix()+'\n' for p in files))
-    output=dest.parent/'VI.CE-0.1.0-rc.zip'
+    output=dest.parent/'VI.CE-0.1.1-rc.zip'
     with ZipFile(output,'x',ZIP_DEFLATED,compresslevel=6) as z:
         for file in files+[sums]:
             z.write(file,Path('VI.CE')/file.relative_to(dest))

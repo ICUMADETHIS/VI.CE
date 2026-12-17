@@ -57,6 +57,52 @@ pub(super) fn overlay_theme_env(theme: &config::Theme) -> String {
     parts.join(";")
 }
 
+/// Configure the optional NTC experiment only for gameplay. A test profile can
+/// keep the NTC bundle beside the runner directory, while packaged installs
+/// keep it beside the runner itself.
+#[cfg(windows)]
+fn configure_ntc(child: &mut Command, root: &Path, launch: &config::LaunchOptions) -> Result<()> {
+    const KEYS: &[&str] = &[
+        "VODKA_TEXTURE_NTC_BC1", "VODKA_NTC_RESIDENT", "VODKA_NTC_STAGE_RESIDENT",
+        "VODKA_NTC_LINK_SHADERS", "VODKA_NTC_SHADER_HASH", "VODKA_NTC_CACHE_DIR",
+        "VODKA_NTC_DLL", "VODKA_NTC_CLI", "VODKA_NTC_HELPER_DXIL", "VODKA_NTC_TRANSCODE_DXIL",
+        "VODKA_NTC_DXC_DLL", "VODKA_NTC_PYTHON", "VODKA_NTC_BATCH_HELPER", "VODKA_NTC_CHAIN_HELPER",
+        "VODKA_NTC_STARTUP_SECONDS", "VODKA_NTC_STARTUP_WORKERS", "VODKA_NTC_GPU_THRESHOLD",
+    ];
+    let inherited_python = std::env::var_os("VODKA_NTC_PYTHON");
+    let inherited_cache = std::env::var_os("VODKA_NTC_CACHE_DIR");
+    for key in KEYS { child.env_remove(key); }
+    if launch.ntc_mode == "off" { return Ok(()); }
+    let files = ["ntc/libntc.dll", "ntc/ntc-cli.exe", "ntc/dstorage.dll", "ntc/dstoragecore.dll",
+        "ntc/ntc-mapped-helper.dxil", "ntc/ntc-transcode.dxil", "dxc/dxcompiler.dll", "dxc/dxil.dll", "tools/texture_ntc_batch.py",
+        "tools/texture_ntc_chain.py"];
+    let base = std::iter::once(root).chain(root.parent()).find(|base| files.iter().all(|f| base.join(f).is_file()));
+    let Some(base) = base else {
+        anyhow::ensure!(launch.ntc_mode != "on", "NTC runtime files are missing beside the VODKA core");
+        return Ok(());
+    };
+    let bundled_python = base.join("python/python.exe");
+    let python = inherited_python.unwrap_or_else(|| {
+        if bundled_python.is_file() { bundled_python.into_os_string() } else { "python".into() }
+    });
+    child.env("VODKA_TEXTURE_NTC_BC1", "*")
+        .env("VODKA_NTC_RESIDENT", "1").env("VODKA_NTC_STAGE_RESIDENT", "1")
+        .env("VODKA_NTC_LINK_SHADERS", "1")
+        .env("VODKA_NTC_CACHE_DIR", inherited_cache.unwrap_or_else(|| base.join("ntc-cache").into_os_string()))
+        .env("VODKA_NTC_DLL", base.join("ntc/libntc.dll"))
+        .env("VODKA_NTC_CLI", base.join("ntc/ntc-cli.exe"))
+        .env("VODKA_NTC_HELPER_DXIL", base.join("ntc/ntc-mapped-helper.dxil"))
+        .env("VODKA_NTC_TRANSCODE_DXIL", base.join("ntc/ntc-transcode.dxil"))
+        .env("VODKA_NTC_DXC_DLL", base.join("dxc/dxcompiler.dll"))
+        .env("VODKA_NTC_PYTHON", python)
+        .env("VODKA_NTC_BATCH_HELPER", base.join("tools/texture_ntc_batch.py"))
+        .env("VODKA_NTC_CHAIN_HELPER", base.join("tools/texture_ntc_chain.py"))
+        .env("VODKA_NTC_STARTUP_SECONDS", launch.ntc_startup_seconds.to_string())
+        .env("VODKA_NTC_STARTUP_WORKERS", launch.ntc_startup_workers.to_string())
+        .env("VODKA_NTC_GPU_THRESHOLD", launch.ntc_gpu_threshold.to_string());
+    Ok(())
+}
+
 /// The `LARP_*` variables `prepare_command` sets (or leaves unset on purpose) from the
 /// launcher's settings. The settings page's own launch keys (`SETTINGS` entries with an `env`,
 /// such as `LARP_RESOLUTION`) are managed too, through [`is_managed_larp_env`].
@@ -199,6 +245,8 @@ pub(super) fn build(
     };
     child.env("LARP_SHADER_REPLACE", dir);
     let launch = &config.launch;
+    #[cfg(windows)]
+    if kind == Kind::Play { configure_ntc(&mut child, root, launch)?; }
     if kind == Kind::Shaders {
         // Match the screen effects selected during play without requiring a writable profile.
         if paths.data_dir.is_absolute() {
@@ -376,6 +424,9 @@ pub(super) fn build(
     // Auto inherits both overrides, including a disabled HID reader. Native
     // wins over SDL in the runtime, so reset that preference when requesting
     // SDL. Auto mode still allows HID fallback if SDL cannot open the pad.
+    // `LARP_SDL` (`0` keeps SDL3.dll unloaded, for triage of a pad crash) is
+    // set by hand and never set or cleared here, as with `LARP_SDL_PATH`:
+    // managing it would clear it before every launch.
     match launch.ds_input {
         PlayStationInput::Auto => {}
         PlayStationInput::Native => {
@@ -484,4 +535,84 @@ pub(super) fn build(
         child.arg("-skipToIIS");
     }
     Ok(child)
+}
+
+#[cfg(all(windows, test))]
+mod sdl_switch_tests {
+    use super::*;
+
+    /// `LARP_SDL=0` rules SDL out of a pad crash from the user's own
+    /// environment: no input mode sets or removes it, and the launcher does
+    /// not clear it as one of its own.
+    #[test]
+    fn larp_sdl_triage_switch_passes_through_every_input_mode() {
+        const KEY: &str = "LARP_SDL";
+        assert!(!is_managed_larp_env(KEY), "{KEY} must reach the game when set by hand");
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path().join("launcher");
+        let game = temp.path().join("game");
+        fs::create_dir_all(&game).unwrap();
+        fs::write(game.join(GAME_EXE), b"exe").unwrap();
+        let mut config = Config {
+            paths: config::Paths {
+                game_dir: game,
+                larp_exe: root.join("vodka.exe"),
+                data_dir: temp.path().join("data"),
+                cache_dir: temp.path().join("cache"),
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        for mode in [PlayStationInput::Auto, PlayStationInput::Native, PlayStationInput::Sdl] {
+            config.launch.ds_input = mode;
+            for kind in [Kind::Play, Kind::Shaders] {
+                let child = prepare_command(&config, &root, kind).unwrap();
+                assert!(
+                    !child.get_envs().any(|(key, _)| key.eq_ignore_ascii_case(KEY)),
+                    "{KEY} named by the launch in {mode:?} for {kind:?}"
+                );
+            }
+        }
+    }
+}
+
+#[cfg(all(windows, test))]
+mod ntc_tests {
+    use super::*;
+
+    fn value(command: &Command, key: &str) -> Option<std::ffi::OsString> {
+        command.get_envs().find(|(name, _)| name.eq_ignore_ascii_case(key))
+            .and_then(|(_, value)| value.map(std::ffi::OsStr::to_os_string))
+    }
+
+    #[test]
+    fn detects_bundle_and_applies_load_and_gpu_limits() {
+        let temp = tempfile::tempdir().unwrap();
+        let base = temp.path();
+        let root = base.join("runner");
+        fs::create_dir(&root).unwrap();
+        for name in ["ntc/libntc.dll", "ntc/ntc-cli.exe", "ntc/dstorage.dll", "ntc/dstoragecore.dll",
+            "ntc/ntc-mapped-helper.dxil", "ntc/ntc-transcode.dxil", "dxc/dxcompiler.dll", "dxc/dxil.dll", "tools/texture_ntc_batch.py",
+            "tools/texture_ntc_chain.py"] {
+            let path = base.join(name);
+            fs::create_dir_all(path.parent().unwrap()).unwrap();
+            fs::write(path, b"fixture").unwrap();
+        }
+        let launch = config::LaunchOptions::default();
+        let mut child = Command::new("fixture.exe");
+        configure_ntc(&mut child, &root, &launch).unwrap();
+        assert_eq!(value(&child, "VODKA_NTC_RESIDENT").as_deref(), Some(std::ffi::OsStr::new("1")));
+        assert_eq!(value(&child, "VODKA_NTC_STARTUP_SECONDS").as_deref(), Some(std::ffi::OsStr::new("360")));
+        assert_eq!(value(&child, "VODKA_NTC_STARTUP_WORKERS").as_deref(), Some(std::ffi::OsStr::new("24")));
+        assert_eq!(value(&child, "VODKA_NTC_GPU_THRESHOLD").as_deref(), Some(std::ffi::OsStr::new("75")));
+        assert_eq!(value(&child, "VODKA_NTC_DLL"), Some(base.join("ntc/libntc.dll").into_os_string()));
+        let mut disabled = Command::new("fixture.exe");
+        let mut launch = launch;
+        launch.ntc_mode = "off".into();
+        configure_ntc(&mut disabled, &root, &launch).unwrap();
+        assert!(value(&disabled, "VODKA_NTC_RESIDENT").is_none());
+        fs::remove_file(base.join("ntc/libntc.dll")).unwrap();
+        launch.ntc_mode = "on".into();
+        assert!(configure_ntc(&mut Command::new("fixture.exe"), &root, &launch).is_err());
+    }
 }

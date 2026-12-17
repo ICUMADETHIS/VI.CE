@@ -23,7 +23,7 @@ for(const mode of modes){
   assert.equal(summary.includes('dlss quality'),mode==='quality')
   assert.equal(summary.includes('Frame Gen off'),!['normal','savedRtOff','visionFg','vision720Fg','visionBalancedFg'].includes(mode))
   assert.equal(summary.includes('ReShade off'),!['frames','normal','savedRtOff','predictLook'].includes(mode)&&!mode.startsWith('vision'))
-  assert.equal(summary.includes('NED Vision 0.1.0'),mode.startsWith('vision'))
+  assert.equal(summary.includes('NED Vision 0.1.1'),mode.startsWith('vision'))
   assert.equal(ctx.launchOptions('play').mode,mode==='savedRtOff'?'normal':mode)
   if(mode==='savedRtOff'){
     assert.equal(ctx.launchOptions('play').trial,'savedRtOff')

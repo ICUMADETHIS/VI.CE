@@ -88,8 +88,6 @@ struct Memory {
     now: u64,
     /// Pages asked for this frame that are not the title's memory.
     refused: std::collections::HashSet<u64>,
-    /// Last observed `crate::pieces::rebar::uav_epoch()`.
-    uav_epoch: u64,
 }
 
 /// A numbered copy.
@@ -217,7 +215,6 @@ impl Memory {
             frame: u64::MAX,
             now: crate::frame::current(),
             refused: Default::default(),
-            uav_epoch: 0,
         })
     }
 
@@ -384,7 +381,7 @@ impl Memory {
             .filter(|(_, c)| c.used.get() + IDLE_FRAMES <= self.now)
             .min_by_key(|(_, c)| c.used.get())
             .map(|(n, _)| n)?;
-        self.give_back(n);
+        let _ = self.give_back(n);
         self.free.pop().map(|n| n as usize)
     }
 
@@ -393,10 +390,8 @@ impl Memory {
     /// view heaps' slots show the next copy given the number when they are
     /// next brought up to date, and the copy is let go by its other holders
     /// in their time.
-    fn give_back(&mut self, n: usize) {
-        let Some(c) = self.copies.get_mut(n).and_then(Option::take) else {
-            return;
-        };
+    fn give_back(&mut self, n: usize) -> Option<Arc<Shadow>> {
+        let c = self.copies.get_mut(n).and_then(Option::take)?;
         for &page in &c.pages {
             if self.entry(u64::from(page)).0 == n as u32 + 1 {
                 self.empty(u64::from(page));
@@ -405,6 +400,7 @@ impl Memory {
         self.by_shadow.remove(&c.key());
         self.free.push(n as u32);
         GIVEN_BACK.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        Some(c.shadow)
     }
 
     /// The pages shaders found empty since the last frame: each gets its
@@ -445,14 +441,6 @@ impl Memory {
         let _ = self.map(address);
         let _ = self.map((address & !(CELL - 1)) + CELL);
     }
-
-    /// Pre-maps every section of every live direct-alloc `UavDefault` buffer so
-    /// BDA shaders dereferencing pointers stored in memory never fault on them.
-    fn sync_uav_defaults(&mut self) {
-        for at in crate::pieces::rebar::uav_section_starts() {
-            let _ = self.map(at);
-        }
-    }
 }
 
 /// Notes copy `c` named in frame `now`.
@@ -464,6 +452,37 @@ fn memory() -> std::sync::MutexGuard<'static, Option<Memory>> {
     MEMORY.lock().unwrap_or_else(|e| e.into_inner())
 }
 
+/// Gives back numbered copies nothing has named for a while, so they stop
+/// pinning their `Arc<Shadow>` (and its card memory) against
+/// `shadow::let_go_idle`: 300 frames undisturbed normally, 60 while the
+/// card is at its target. The directory shows the next copy for a named
+/// page, as at any `give_back`.
+/// (Adapted from skuza-oss/vodka #975.)
+pub(crate) fn trim_idle() {
+    const NORMAL_IDLE_FRAMES: u64 = 300;
+    const PRESSURE_IDLE_FRAMES: u64 = 60;
+    let over_target = crate::cardmem::figures().is_some_and(|f| f.used >= f.target());
+    let idle_frames = if over_target { PRESSURE_IDLE_FRAMES } else { NORMAL_IDLE_FRAMES };
+    let now = crate::frame::current();
+    let dropped: Vec<Arc<Shadow>> = {
+        let mut guard = memory();
+        let Some(m) = guard.as_mut() else { return };
+        let stale: Vec<usize> = m
+            .copies
+            .iter()
+            .enumerate()
+            .filter_map(|(n, c)| {
+                let c = c.as_ref()?;
+                (c.used.get().saturating_add(idle_frames) <= now).then_some(n)
+            })
+            .collect();
+        stale.into_iter().filter_map(|n| m.give_back(n)).collect()
+    };
+    for shadow in dropped {
+        crate::host::retire(shadow);
+    }
+}
+
 /// Drops the per-heap run record when a title descriptor heap's `HostHeap`
 /// is destroyed (`crate::descriptor::Heap::drop`). Rare enough that the
 /// lock is fine even when `MEMORY` was never made.
@@ -472,29 +491,6 @@ pub(crate) fn forget_heap(host: &HostHeap) {
         .as_mut()
         .and_then(|m| m.heaps.remove(&(std::ptr::from_ref(host) as usize)));
     drop(gone);
-}
-
-/// Releases numbered copies whose span overlaps `[start, end)` (e.g. a
-/// retired `pieces` buffer that is being dropped), emptying their directory
-/// entries immediately so a later buffer reusing the slot cannot alias them.
-pub(crate) fn forget_range(start: u64, end: u64) {
-    let mut guard = memory();
-    let Some(m) = guard.as_mut() else {
-        return;
-    };
-    let to_drop: Vec<usize> = m
-        .copies
-        .iter()
-        .enumerate()
-        .filter_map(|(n, c)| {
-            let c = c.as_ref()?;
-            let (cs, clen) = c.span();
-            (cs < end && cs.saturating_add(clen) > start).then_some(n)
-        })
-        .collect();
-    for n in to_drop {
-        m.give_back(n);
-    }
 }
 
 /// Where the directory is (diagnostics): 0 not made yet, 1 the PC's
@@ -613,18 +609,10 @@ pub(crate) fn ready(
     let m = guard.as_mut()?;
     let frame = crate::frame::current();
     m.now = frame;
-    let uav_epoch = crate::pieces::rebar::uav_epoch();
     if m.frame != frame {
         m.frame = frame;
         m.refused.clear();
         m.take_faults();
-        if uav_epoch != 0 {
-            m.uav_epoch = uav_epoch;
-            m.sync_uav_defaults();
-        }
-    } else if m.uav_epoch != uav_epoch {
-        m.uav_epoch = uav_epoch;
-        m.sync_uav_defaults();
     }
     for &address in addresses {
         m.name(address);

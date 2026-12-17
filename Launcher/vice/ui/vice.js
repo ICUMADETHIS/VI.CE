@@ -264,6 +264,9 @@ function buildSettings(){
   heading('render','Frame generation & latency')
   add('render','nedPacing','Pace DLSS 2×',undefined,'Limits real frames to 30 FPS while doubling is confirmed. Leaves game time unchanged.')
   game('render','frame_generation frame_generator reflex frame_warp frame_warp_reach')
+  heading('render','Streaming')
+  add('render','packetOrder','Read priority',['off','oldest','tail'],'Oldest prioritises waiting reads. Tail prioritises the last reads of a pending request. Off uses standard scheduling.')
+  add('render','ntcMode','Neural textures',['off','on'],'Requires the optional NTC renderer and NVIDIA tools. Keep off for the standard build.')
   heading('render','Experimental rendering')
   game('render','neural_rendering neural_rendering_scale vrs_enabled')
   heading('lighting','Shadows & reflections')
@@ -291,11 +294,11 @@ function buildSettings(){
   add('engine','asyncCompute','Async compute')
   add('engine','keptMipsMb','Texture cache · MiB',['default','512','1024','1536','2048','3072','4096'],'Saved settings only. HD profiles set their own cache limits.')
   add('engine','dstorageCacheGb','DirectStorage cache · GiB',['default','1','2','4','8'],'Limits the on-disk streaming cache.')
-  heading('engine','Experimental CPU optimisations')
-  add('engine','descriptorFastPath','Reuse descriptor reads',undefined,'Avoids repeated checks for recently used GPU resources.')
-  add('engine','descriptorBatch','Batch descriptor checks',undefined,'Compares groups of bindings together.')
-  add('engine','prepareOnClose','Prepare lists earlier',undefined,'Enables early submission and prepares work when closing command lists.')
-  add('engine','submissionIndex','Index prepared work',undefined,'Enables early submission and indexes prepared command lists.')
+  heading('engine','Memory & submission')
+  add('engine','tightAlignment','Compact GPU buffers',undefined,'Use smaller allocations on supported GPUs. Other GPUs keep normal alignment.')
+  add('engine','copyBudget','Check VRAM before growth',undefined,'Limit new copy buffers when memory is tight. May increase system memory traffic.')
+  add('engine','copyBins','Group copy buffers',undefined,'Separate temporary GPU copies by source and size.')
+  add('engine','prepareOnClose','Early submission',undefined,'Submit groups as they become ready, including when using a stability profile.')
   heading('engine','Experimental ray tracing')
   add('engine','fastTraceBlas','Faster geometry tracing',undefined,'Prioritises ray queries for eligible geometry. Building structures may cost more.')
   add('engine','rtBuildBatches','Faster scene builds',undefined,'Favour faster structure builds and skip unnecessary barriers. May increase ray traversal time.')
@@ -410,7 +413,14 @@ $('apply').onclick=async()=>{
     $('feedback').textContent='Saved'
   }catch(e){dirty();warn(e)}finally{panel.inert=false;saving=false;render()}
 }
+function syncBackgroundAnimation(){
+  document.body.classList.toggle('quietPlay',active==='play' && (document.hidden || !document.hasFocus()))
+}
+window.addEventListener('blur',syncBackgroundAnimation)
+window.addEventListener('focus',syncBackgroundAnimation)
+document.addEventListener('visibilitychange',syncBackgroundAnimation)
 function render(message){
+  syncBackgroundAnimation()
   document.body.classList.toggle('playing',active==='play')
   const busy=!!active
   $('recovery').hidden=busy
@@ -486,7 +496,7 @@ function render(message){
   if(mode==='pacing'||mode==='warmNoReflex')parts.push('Reflex off')
   else if(mode==='warm')parts.push('Reflex '+text(values.reflex||'default'))
   if(trial==='savedRtOff')parts.push('RT off')
-  if(ultra)parts.push('NED Vision 0.1.0 · '+($('sky').value||'Estuary')+(trial==='rtOffHd'?' · RT off':trial==='performanceHd'?' · Lower lighting':balanced?' · Balanced RT':' · Full RT'))
+  if(ultra)parts.push('NED Vision 0.1.1 · '+($('sky').value||'Estuary')+(trial==='rtOffHd'?' · RT off':trial==='performanceHd'?' · Lower lighting':balanced?' · Balanced RT':' · Full RT'))
   else if(!['normal','frames','predictLook'].includes(mode))parts.push('ReShade off')
   else if(look!=='Off')parts.push(look==='Vision'?'NED Vision':'ReShade '+look)
   if(cfg.launch.nedQuality && cfg.launch.nedQuality!=='off' && (ultra||mode==='normal'&&cfg.launch.nedSaved))parts.push(text(cfg.launch.nedQuality)+' scene')
@@ -565,10 +575,10 @@ for(const button of document.querySelectorAll('[data-tier]'))button.onclick=()=>
 $('advanced').onclick=()=>tab('setup')
 $('readPost').onclick=()=>$('post').showModal()
 $('post').onclose=()=>{
-  try{localStorage.setItem('seenRelease','0.1.0')}catch{}
+  try{localStorage.setItem('seenRelease','0.1.1')}catch{}
   document.querySelector('.bulletin').classList.add('seen')
 }
-if(preference('seenRelease')==='0.1.0')document.querySelector('.bulletin').classList.add('seen')
+if(preference('seenRelease')==='0.1.1')document.querySelector('.bulletin').classList.add('seen')
 
 async function locateGame(first){
   const action=first?$('locate'):$('relocate')

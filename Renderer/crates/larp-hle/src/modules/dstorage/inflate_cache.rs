@@ -1,7 +1,8 @@
 //! Short-lived working set for ordinary zlib requests. Changing the camera can
 //! repeatedly request the same compressed blocks, even when the file data is
-//! already in the OS cache. BCPack uses the separate persistent store.
+//! already in the OS cache. Probe this before the persistent store.
 use super::{HRESULT, MEMORY_SOURCE, Request, Scratch, SourceBytes, ZLIB};
+use std::cell::RefCell;
 use std::collections::{HashMap, VecDeque};
 use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
 use std::sync::{Arc, Mutex, OnceLock};
@@ -34,95 +35,6 @@ struct Shard {
     data: HashMap<Key, (Arc<Vec<u8>>, bool)>,
 }
 
-// The caller drops this after releasing the shard mutex. A single eviction
-// needs no heap allocation, and outstanding readers retain their own Arc.
-#[derive(Default)]
-struct Retired {
-    first: Option<Arc<Vec<u8>>>,
-    more: Vec<Arc<Vec<u8>>>,
-}
-
-// Small per-worker LRU. Alternating chunk sizes no longer displace each
-// other on every decode. Never retain more than the original 4 MiB budget.
-#[derive(Default)]
-struct Spares {
-    slots: [Vec<u8>; 4],
-}
-
-impl Spares {
-    fn take(&mut self, size: usize) -> Vec<u8> {
-        let Some(i) = self.slots.iter().position(|b| b.capacity() == size) else {
-            return vec![0; size];
-        };
-        let mut buf = std::mem::take(&mut self.slots[i]);
-        self.slots[i..].rotate_left(1);
-        buf.resize(size, 0);
-        buf
-    }
-
-    fn put(&mut self, mut buf: Vec<u8>) {
-        let size = buf.capacity();
-        if size == 0 || size > MAX_RECORD_BYTES || self.slots.iter().any(|b| b.capacity() == size) {
-            return;
-        }
-        buf.clear();
-        self.slots.rotate_right(1);
-        self.slots[0] = buf;
-        let mut left = MAX_RECORD_BYTES;
-        for slot in &mut self.slots {
-            if slot.capacity() > left {
-                *slot = Vec::new();
-            }
-            left -= slot.capacity();
-        }
-    }
-}
-
-thread_local! {
-    static SPARES: std::cell::RefCell<Spares> = std::cell::RefCell::default();
-}
-
-fn decode_buffer(size: usize) -> Vec<u8> {
-    SPARES.with_borrow_mut(|pool| pool.take(size))
-}
-
-fn recycle(retired: Retired) {
-    SPARES.with_borrow_mut(|pool| {
-        for entry in retired.first.into_iter().chain(retired.more).take(4) {
-            if let Ok(buf) = Arc::try_unwrap(entry) {
-                pool.put(buf);
-            }
-        }
-    });
-}
-
-#[test]
-fn mixed_size_decode_pool_is_bounded() {
-    let mut pool = Spares::default();
-    let a = vec![22; 4096];
-    let addr = a.as_ptr();
-    pool.put(a);
-    pool.put(vec![33; 8192]);
-    let out = pool.take(4096);
-    assert_eq!(out.as_ptr(), addr);
-    assert!(out.iter().all(|&x| x == 0));
-    pool.put(vec![1; MAX_RECORD_BYTES]);
-    assert_eq!(pool.slots.iter().map(Vec::capacity).sum::<usize>(), MAX_RECORD_BYTES);
-    assert_eq!(pool.slots[1].capacity(), 0);
-}
-
-#[test]
-fn recycle_keeps_readers_and_clears_old_bytes() {
-    let live = Arc::new(vec![17; 8192]);
-    let spare = Arc::new(vec![9; 8192]);
-    let addr = spare.as_ptr();
-    recycle(Retired { first: Some(live.clone()), more: vec![spare] });
-    let out = decode_buffer(8192);
-    assert_eq!(out.as_ptr(), addr);
-    assert!(out.iter().all(|&b| b == 0));
-    assert!(live.iter().all(|&b| b == 17));
-}
-
 impl Shard {
     fn get(&mut self, key: &Key) -> Option<Arc<Vec<u8>>> {
         let (value, used) = self.data.get_mut(key)?;
@@ -132,33 +44,94 @@ impl Shard {
 
     // Second chance for frequently zoomed assets. A scan of unrelated world
     // data should evict cold entries first. One order entry per live key.
-    fn insert(&mut self, key: Key, value: Arc<Vec<u8>>, budget: usize) -> Retired {
-        let mut retired = Retired::default();
+    fn insert(&mut self, key: Key, value: Arc<Vec<u8>>, budget: usize, retired: &mut Vec<Arc<Vec<u8>>>) {
         let cost = value.capacity();
         if cost > budget || self.data.contains_key(&key) {
-            return retired;
+            return;
         }
         while self.used + cost > budget || self.order.len() >= MAX_ENTRIES {
-            let Some(old) = self.order.pop_front() else { return retired };
-            if let std::collections::hash_map::Entry::Occupied(mut entry) = self.data.entry(old) {
-                if std::mem::take(&mut entry.get_mut().1) {
-                    self.order.push_back(old);
-                    continue;
-                }
-                let (bytes, _) = entry.remove();
-                self.used -= bytes.capacity();
-                if retired.first.is_none() {
-                    retired.first = Some(bytes);
-                } else {
-                    retired.more.push(bytes);
+            let Some(old) = self.order.pop_front() else {
+                return;
+            };
+            if let Some((_, referenced)) = self.data.get_mut(&old)
+                && std::mem::take(referenced)
+            {
+                self.order.push_back(old);
+                continue;
+            }
+            if let Some((old, _)) = self.data.remove(&old) {
+                self.used -= old.capacity();
+                // If reserving the retirement list failed, fall back to the
+                // original eviction without growing the list under the lock.
+                if retired.len() < retired.capacity() {
+                    retired.push(old);
                 }
             }
         }
         self.order.push_back(key);
         self.used += cost;
         self.data.insert(key, (value, false));
-        retired
     }
+}
+
+thread_local! {
+    static RETIRED: RefCell<Vec<Arc<Vec<u8>>>> = const { RefCell::new(Vec::new()) };
+}
+
+// Reserve before locking. At most one full shard can be retired per insert.
+// The caller retains the new value even if a concurrent miss won the race.
+fn insert_and_collect(
+    bucket: &Mutex<Shard>,
+    key: Key,
+    decoded: &Arc<Vec<u8>>,
+    limit: usize,
+    retired: &mut Vec<Arc<Vec<u8>>>,
+) {
+    debug_assert!(retired.is_empty());
+    let _ = retired.try_reserve_exact(MAX_ENTRIES);
+    bucket.lock().unwrap_or_else(|e| e.into_inner()).insert(key, decoded.clone(), limit, retired);
+}
+
+fn allocate_output(
+    request: &Request,
+    mut reserve: impl FnMut(&mut Vec<u8>, usize) -> Result<(), std::collections::TryReserveError>,
+    release: impl FnOnce(),
+) -> Result<Vec<u8>, HRESULT> {
+    let size = request.destination_size as usize;
+    let mut data = Vec::new();
+    if reserve(&mut data, size).is_err() {
+        release();
+        reserve(&mut data, size).map_err(|_| {
+            super::fail(request, super::E_OUTOFMEMORY, "allocating zlib output")
+        })?;
+    }
+    Ok(data)
+}
+
+fn inflate_uninit(source: &[u8], data: &mut Vec<u8>, size: usize) -> Result<(), HRESULT> {
+    let _zone = larp_tracy::zone!("dstorage: inflate");
+    super::stats::timed(super::Phase::Inflate, || {
+        debug_assert!(data.is_empty());
+        if super::use_libdeflate()
+            && let Some(result) = super::DECOMP.with_borrow_mut(|slot| {
+                let decoder = slot.as_mut()?;
+                Some(decoder.zlib_uninit(source, &mut data.spare_capacity_mut()[..size]))
+            })
+        {
+            let written = result.map_err(|_| super::INVALID_DATA)?;
+            assert!(written <= size);
+            // SAFETY: libdeflate verified the stream and initialized this
+            // prefix of the reserved storage. Never expose the unused tail.
+            unsafe { data.set_len(written) };
+            return Ok(());
+        }
+        // zlib-rs requires initialized storage. Also use it if libdeflate
+        // couldn't allocate a decompressor on this worker.
+        data.resize(size, 0);
+        let result = super::inflate_zlib(source, data);
+        data.truncate(result.unwrap_or(0));
+        result.map(|_| ()).map_err(|_| super::INVALID_DATA)
+    })
 }
 
 fn budget_mb(ram: Option<u64>) -> usize {
@@ -269,36 +242,32 @@ impl Entry<'_> {
     }
 }
 
+pub(super) enum Lookup {
+    Hit(Arc<Vec<u8>>),
+    Miss(Miss),
+    Direct,
+}
+
+// None still needs private scratch for replay, but won't populate the cache.
+pub(super) struct Miss(Option<(Key, usize)>);
+
 /// File reads are stable for the life of the open, read-only, FILE_SHARE_READ
 /// handle. A new open always receives a fresh generation, even at the same
 /// path and object address. Memory sources can be overwritten between reads.
-pub(super) fn serve(request: &Request) -> Option<Result<Entry<'_>, HRESULT>> {
-    serve_with_limit(request, budget())
+pub(super) fn lookup(request: &Request) -> Lookup {
+    lookup_with_limit(request, budget())
 }
 
-fn serve_with_limit(request: &Request, limit: usize) -> Option<Result<Entry<'_>, HRESULT>> {
+fn lookup_with_limit(request: &Request, limit: usize) -> Lookup {
     if request.options != ZLIB && request.options != (ZLIB | MEMORY_SOURCE) {
-        return None;
+        return Lookup::Direct;
     }
     let size = request.destination_size;
     if size as usize > MAX_RECORD_BYTES || request.source_size == 0 || request.source.is_null() {
-        return None;
+        return Lookup::Direct;
     }
     if size < 4096 || size as usize > limit {
-        // Keep retryable decodes private even with the cache disabled. A
-        // decoder can write past its returned prefix (e.g. libdeflate's wide
-        // stores on padded input). Never publish these bytes on success.
-        return Some((|| {
-            let compressed = super::unpacked_source(request, 0)?;
-            let mut data = Scratch::intermediate(size as usize).map_err(|_| {
-                super::fail(request, super::E_OUTOFMEMORY, "allocating zlib output")
-            })?;
-            let Ok(n) = super::inflate(&compressed, &mut data) else {
-                return Ok(Entry::Replay(compressed));
-            };
-            data.truncate(n);
-            Ok(Entry::Uncached(data))
-        })());
+        return Lookup::Miss(Miss(None));
     }
     let memory = request.options & MEMORY_SOURCE != 0;
     let source = if memory {
@@ -320,30 +289,61 @@ fn serve_with_limit(request: &Request, limit: usize) -> Option<Result<Entry<'_>,
     let bucket = shard(&key);
     let hit = bucket.lock().unwrap_or_else(|e| e.into_inner()).get(&key);
     count(hit.is_some(), size as usize, memory);
-    if let Some(data) = hit {
-        return Some(Ok(Entry::Decoded(data)));
+    match hit {
+        Some(data) => Lookup::Hit(data),
+        None => Lookup::Miss(Miss(Some((key, limit)))),
     }
+}
+
+impl Miss {
+    /// Promote a verified disk hit using the same key, admission limits and
+    /// retirement path as a fresh inflate. A failed copy is just a cache miss.
+    pub(super) fn remember_stored(self, bytes: &[u8]) {
+        let Some((key, limit)) = self.0 else { return };
+        let size = key.size as usize;
+        let mut data = Vec::new();
+        if bytes.len() > size || data.try_reserve_exact(size).is_err() {
+            return;
+        }
+        data.extend_from_slice(bytes);
+        Self::remember(key, limit, data);
+    }
+
     // No lock held during I/O, decoding or copying to the title. Cache only
     // successful results, and never remember uninitialised destination tails.
-    Some((|| {
-        let compressed = super::unpacked_source(request, 0)?;
-        let mut data = decode_buffer(size as usize);
+    pub(super) fn serve<'a>(self, request: &Request, compressed: SourceBytes<'a>) -> Result<Entry<'a>, HRESULT> {
+        let size = request.destination_size as usize;
+        let Some((key, limit)) = self.0 else {
+            // Keep retryable decodes private even with the cache disabled. A
+            // decoder can write past its returned prefix on padded input.
+            let mut data = Scratch::intermediate(size).map_err(|_| {
+                super::fail(request, super::E_OUTOFMEMORY, "allocating zlib output")
+            })?;
+            let Ok(n) = super::inflate(&compressed, &mut data) else {
+                return Ok(Entry::Replay(compressed));
+            };
+            data.truncate(n);
+            return Ok(Entry::Uncached(data));
+        };
+        let mut data = allocate_output(request, Vec::try_reserve_exact, release_decoded)?;
         // #820/#827: a decoder may have written part of a block when it
         // fails, with no reliable byte count. Keep the same source alive
         // through recovery and any final replay inside into_destination.
-        let Ok(n) = super::inflate(&compressed, &mut data) else {
+        if inflate_uninit(&compressed, &mut data, size).is_err() {
             return Ok(Entry::Replay(compressed));
-        };
-        data.truncate(n);
+        }
 
+        Ok(Entry::Decoded(Self::remember(key, limit, data)))
+    }
+
+    fn remember(key: Key, limit: usize, data: Vec<u8>) -> Arc<Vec<u8>> {
         let decoded = Arc::new(data);
-        let retired = bucket
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .insert(key, decoded.clone(), limit);
-        recycle(retired);
-        Ok(Entry::Decoded(decoded))
-    })())
+        RETIRED.with_borrow_mut(|retired| {
+            insert_and_collect(shard(&key), key, &decoded, limit, retired);
+            retired.clear();
+        });
+        decoded
+    }
 }
 
 /// Failed plain file reads only. Use the original handle for the retry,
@@ -485,7 +485,7 @@ pub(super) mod tests {
 
     thread_local! {
         pub(in super::super) static NOTIFIED: Cell<Option<(usize, usize)>> = const { Cell::new(None) };
-        pub(super) static LIMIT: Cell<Option<usize>> = const { Cell::new(None) };
+        pub(in super::super) static LIMIT: Cell<Option<usize>> = const { Cell::new(None) };
     }
 
     fn compressed(len: usize) -> Vec<u8> {
@@ -703,6 +703,113 @@ pub(super) mod tests {
             size: 8,
         }
     }
+
+    #[test]
+    fn stored_result_respects_ram_admission_and_keeps_only_the_verified_prefix() {
+        let key = Key { size: 16384, ..key(u64::MAX) };
+        let cached = || shard(&key).lock().unwrap().get(&key);
+        let payload = vec![0x31; key.size as usize - 7];
+        Miss(None).remember_stored(&payload);
+        assert!(cached().is_none());
+        Miss(Some((key, MIB))).remember_stored(&vec![0; key.size as usize + 1]);
+        assert!(cached().is_none());
+        Miss(Some((key, MIB))).remember_stored(&payload);
+        let hit = cached().expect("disk hit retained for the next read");
+        assert_eq!(hit.as_slice(), payload);
+        assert_eq!(hit.capacity(), key.size as usize);
+    }
+
+    #[test]
+    fn only_verified_bytes_become_visible_in_reserved_output() {
+        let mut input = compressed(4096);
+        let mut data = Vec::with_capacity(8192);
+        *input.last_mut().unwrap() ^= 1;
+        assert_eq!(inflate_uninit(&input, &mut data, 8192), Err(INVALID_DATA));
+        assert!(data.is_empty());
+        *input.last_mut().unwrap() ^= 1;
+        inflate_uninit(&input, &mut data, 8192).unwrap();
+        assert_eq!(data, [0x33; 4096]);
+    }
+
+    #[test]
+    fn allocation_releases_once_and_retries_once_or_returns_oom() {
+        let (request, _) = memory_request(b"test", 4096);
+        for fail_again in [false, true] {
+            let mut attempts = 0;
+            let releases = std::cell::Cell::new(0);
+            let result = allocate_output(&request, |data, size| {
+                assert_eq!(releases.get(), attempts);
+                attempts += 1;
+                let fail = attempts == 1 || fail_again;
+                data.try_reserve_exact(if fail { usize::MAX } else { size })
+            }, || releases.set(releases.get() + 1));
+            assert_eq!((attempts, releases.get()), (2, 1));
+            if fail_again {
+                assert_eq!(result.unwrap_err(), super::super::E_OUTOFMEMORY);
+            } else {
+                let data = result.unwrap();
+                assert!(data.is_empty() && data.capacity() >= 4096);
+            }
+        }
+        let data = allocate_output(&request, Vec::try_reserve_exact, || panic!("unneeded release")).unwrap();
+        assert!(data.is_empty() && data.capacity() >= 4096);
+    }
+
+    #[test]
+    fn full_referenced_sweep_releases_last_arcs_after_unlock_and_charges_capacity() {
+        let bucket = Mutex::new(Shard::default());
+        let mut retired = Vec::new();
+        let mut weak = Vec::new();
+        let budget = MAX_ENTRIES * 8;
+        for i in 0..MAX_ENTRIES as u64 {
+            let value = Arc::new(vec![3; 8]);
+            weak.push(Arc::downgrade(&value));
+            insert_and_collect(&bucket, key(i), &value, budget, &mut retired);
+            bucket.lock().unwrap().get(&key(i)).unwrap();
+        }
+        let active = weak[1].upgrade().unwrap();
+        let mut bytes = Vec::with_capacity(budget);
+        bytes.push(7);
+        let decoded = Arc::new(bytes);
+        insert_and_collect(&bucket, key(9000), &decoded, budget, &mut retired);
+        assert_eq!(retired.len(), MAX_ENTRIES);
+        assert_eq!(Arc::strong_count(&retired[0]), 1);
+        assert!(weak.iter().all(|w| w.upgrade().is_some()));
+        {
+            let shard = bucket.try_lock().expect("shard unlocked before releasing evictions");
+            assert_eq!((shard.used, shard.order.len(), shard.data.len()), (budget, 1, 1));
+        }
+        retired.clear();
+        assert!(weak[0].upgrade().is_none());
+        assert_eq!(Arc::strong_count(&active), 1);
+        assert_eq!(active.as_slice(), &[3; 8]);
+        drop(active);
+        assert!(weak.iter().all(|w| w.upgrade().is_none()));
+        // A duplicate cannot evict the winner, even with a full budget.
+        insert_and_collect(&bucket, key(9000), &Arc::new(vec![9; 8]), budget, &mut retired);
+        assert!(retired.is_empty());
+        assert!(Arc::ptr_eq(&bucket.lock().unwrap().get(&key(9000)).unwrap(), &decoded));
+    }
+
+    #[test]
+    fn racing_decodes_publish_only_one_value() {
+        let bucket = Mutex::new(Shard::default());
+        let start = std::sync::Barrier::new(4);
+        std::thread::scope(|scope| {
+            for i in 0..4 {
+                let (bucket, start) = (&bucket, &start);
+                scope.spawn(move || {
+                    let value = Arc::new(vec![i; 8]);
+                    start.wait();
+                    insert_and_collect(bucket, key(0), &value, 8, &mut Vec::new());
+                    assert_eq!(value.as_slice(), &[i; 8]);
+                });
+            }
+        });
+        let shard = bucket.lock().unwrap();
+        assert_eq!((shard.used, shard.order.len(), shard.data.len()), (8, 1, 1));
+    }
+
     #[test]
     fn pressure_releases_cache_ownership_but_keeps_active_copies() {
         // Clearing the process-wide cache must not race the cache hit tests.
@@ -724,8 +831,8 @@ pub(super) mod tests {
 
         let bucket = shard(&key(0));
         let mut cache = bucket.lock().unwrap();
-        cache.insert(key(0), Arc::new(vec![7; 8]), 16);
-        cache.insert(key(1), Arc::new(vec![9; 8]), 16);
+        cache.insert(key(0), Arc::new(vec![7; 8]), 16, &mut Vec::new());
+        cache.insert(key(1), Arc::new(vec![9; 8]), 16, &mut Vec::new());
         let active = cache.get(&key(0)).unwrap();
         let idle = Arc::downgrade(&cache.get(&key(1)).unwrap());
         drop(cache);
@@ -736,7 +843,7 @@ pub(super) mod tests {
         assert_eq!(active.as_slice(), &[7; 8]);
         let mut cache = bucket.lock().unwrap();
         assert_eq!((cache.used, cache.order.len(), cache.data.len()), (0, 0, 0));
-        cache.insert(key(0), Arc::new(vec![3; 8]), 8);
+        cache.insert(key(0), Arc::new(vec![3; 8]), 8, &mut Vec::new());
         assert_eq!(cache.get(&key(0)).unwrap().as_slice(), &[3; 8]);
     }
 
@@ -744,42 +851,28 @@ pub(super) mod tests {
     fn clock_keeps_hot_entries_and_active_copies_survive_eviction() {
         let mut cache = Shard::default();
         for i in 0..2 {
-            cache.insert(key(i), Arc::new(vec![i as u8; 8]), 16);
+            cache.insert(key(i), Arc::new(vec![i as u8; 8]), 16, &mut Vec::new());
         }
         let hold = cache.get(&key(0)).unwrap();
-        cache.insert(key(2), Arc::new(vec![2; 8]), 16);
+        cache.insert(key(2), Arc::new(vec![2; 8]), 16, &mut Vec::new());
         assert!(cache.get(&key(1)).is_none());
         assert!(cache.get(&key(0)).is_some());
         for i in 3..9 {
-            cache.insert(key(i), Arc::new(vec![i as u8; 8]), 16);
+            cache.insert(key(i), Arc::new(vec![i as u8; 8]), 16, &mut Vec::new());
         }
         assert_eq!(hold.as_slice(), &[0; 8]);
         assert_eq!(cache.used, 16);
     }
     #[test]
-    fn evicted_buffers_are_released_after_the_insert_returns() {
-        let mut cache = Shard::default();
-        let data = Arc::new(vec![0; 8]);
-        for i in 0..3 {
-            cache.insert(key(i), data.clone(), 24);
-        }
-        let retired = cache.insert(Key { size: 24, ..key(9) }, Arc::new(vec![1; 24]), 24);
-        assert_eq!((cache.used, cache.order.len()), (24, 1));
-        assert_eq!(Arc::strong_count(&data), 4);
-        drop(retired);
-        assert_eq!(Arc::strong_count(&data), 1);
-    }
-
-    #[test]
     fn concurrent_misses_cannot_double_charge_or_override_a_value() {
         let mut cache = Shard::default();
         for _ in 0..4 {
-            cache.insert(key(1), Arc::new(vec![3; 8]), 8);
+            cache.insert(key(1), Arc::new(vec![3; 8]), 8, &mut Vec::new());
         }
         assert_eq!((cache.used, cache.order.len()), (8, 1));
         assert!(cache.get(&key(2)).is_none());
         assert!(cache.get(&Key { size: 7, ..key(1) }).is_none());
-        cache.insert(key(3), Arc::new(vec![0; 9]), 8);
+        cache.insert(key(3), Arc::new(vec![0; 9]), 8, &mut Vec::new());
         assert!(cache.get(&key(1)).is_some());
         assert_eq!(budget_mb(Some(8)), 0);
     }
@@ -954,6 +1047,15 @@ pub(super) mod tests {
 
     #[test]
     fn repeated_decode_matches_bytes_and_never_reuses_a_mutated_memory_source() {
+        fn serve_with_limit(request: &Request, limit: usize) -> Option<Result<Entry<'_>, HRESULT>> {
+            match lookup_with_limit(request, limit) {
+                Lookup::Hit(bytes) => Some(Ok(Entry::Decoded(bytes))),
+                Lookup::Miss(miss) => Some(super::super::unpacked_source(request, 0)
+                    .and_then(|source| miss.serve(request, source))),
+                Lookup::Direct => None,
+            }
+        }
+
         // Two equal-size compressed streams at the same address, shorter than
         // the destination. A cache hit must not change either written length.
         let mut src: [u8; 28] = [

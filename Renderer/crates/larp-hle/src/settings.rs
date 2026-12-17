@@ -37,6 +37,8 @@ use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU32, Ordering};
 use larp_game::hooks::SettingsManager;
 use larp_game::settings::{BLOCK_SIZE, Kind, SETTINGS, ScreenEffect, Setting, Target, When, size, size_of};
 
+#[cfg(test)]
+pub(crate) use menu::first_binding_row;
 pub(crate) use menu::{BACK_PADS, BackPads, PAD_BACK, SCRIPT_BACK, input_with_pad_ids};
 pub use menu::{
     BACK, CONFIRM, DOWN, FIRST_PERSON, LEFT, NEXT_PAGE, PREV_PAGE, RIGHT, TOGGLE, UP, input,
@@ -414,6 +416,9 @@ fn env(s: &Setting) -> Option<(String, f64)> {
         | Target::NeuralRendering
         | Target::NeuralRenderingScale
         | Target::RainFix
+        | Target::ReflectionResolution
+        | Target::StickSensitivity(_)
+        | Target::StickCurve(_)
         | Target::PerfAlerts => None,
         Target::DrawScale => parse_scale_env(&text, 0.20, 1.50),
         Target::CrowdDensity | Target::TrafficDensity => parse_scale_env(&text, 0.0, 1.50),
@@ -438,6 +443,7 @@ fn note_frame_cap(fps: Option<f64>) {
 /// Gives the layer the value of one of its own options that takes effect
 /// while the title runs (`None`: its default); nothing for the others.
 fn ours(target: Target, value: Option<f64>) {
+    use crate::modules::gameinput::sticks;
     use larp_gpu::reflex::{self, Mode};
     match target {
         Target::Reflex => reflex::set(match value {
@@ -483,11 +489,13 @@ fn ours(target: Target, value: Option<f64>) {
         Target::TrafficDensity => crate::population::set_traffic(value.map(|v| v as f32)),
         Target::RainFix => RAIN_FIX.store(value.map_or(0, |v| if v == 0.0 { 1 } else { 2 }), Ordering::Relaxed),
         Target::PanelScale => larp_gpu::overlay::ask_panel_scale((value.unwrap_or(1.0) * 100.0).round() as u32),
+        Target::StickSensitivity(stick) => sticks::set_sensitivity(stick, value.unwrap_or(1.0)),
+        Target::StickCurve(stick) => sticks::set_quadratic(stick, value == Some(1.0)),
         Target::PerfAlerts => {
             use larp_gpu::overlay::advisor;
             advisor::set_mode(advisor::Mode::from_setting(value));
         }
-        Target::Field { .. } | Target::OutputSize { .. } | Target::DrawScale => {}
+        Target::Field { .. } | Target::OutputSize { .. } | Target::DrawScale | Target::ReflectionResolution => {}
     }
 }
 
@@ -523,7 +531,15 @@ fn ours_status(def: &Setting) -> String {
         Target::CrowdDensity => crate::population::crowd_status(),
         Target::TrafficDensity => crate::population::traffic_status(),
         Target::PerfAlerts => larp_gpu::overlay::advisor::status(),
-        Target::FirstPerson
+        Target::StickSensitivity(_) | Target::StickCurve(_) => {
+            if crate::mouselook::pad_screens_supported() {
+                String::new()
+            } else {
+                "Stick response inactive on this build. Your choices are saved.".into()
+            }
+        }
+        Target::ReflectionResolution
+        | Target::FirstPerson
         | Target::FirstPersonFov
         | Target::ScreenEffect(_)
         | Target::DrawScale
@@ -769,6 +785,15 @@ pub fn output_size() -> Option<(u32, u32)> {
     o.env.as_ref().map(|(_, v)| size_of(*v))
 }
 
+/// The launch choice. A change in F10 is saved for the next run.
+pub fn full_reflections() -> bool {
+    state()
+        .as_ref()
+        .and_then(|s| s.opts.iter().find(|o| o.def.target == Target::ReflectionResolution))
+        .and_then(Opt::written)
+        == Some(1.0)
+}
+
 /// Whether this run keeps one of the title's screen effects (the variable's value, else the
 /// file's at the start; kept at default and before the settings are loaded): for
 /// `apps/larp`'s patch before the title runs.
@@ -940,6 +965,7 @@ unsafe fn get(block: *const u8, target: Target) -> Option<f64> {
             | Target::FrameGeneration
             | Target::FrameGenerator
             | Target::TextureDetail
+            | Target::ReflectionResolution
             | Target::FirstPerson
             | Target::FirstPersonFov
             | Target::ScreenEffect(_)
@@ -951,6 +977,8 @@ unsafe fn get(block: *const u8, target: Target) -> Option<f64> {
             | Target::TrafficDensity
             | Target::PanelScale
             | Target::RainFix
+            | Target::StickSensitivity(_)
+            | Target::StickCurve(_)
             | Target::PerfAlerts => None,
         }
     }
@@ -984,6 +1012,7 @@ unsafe fn put(block: *mut u8, target: Target, v: f64) {
             | Target::FrameGeneration
             | Target::FrameGenerator
             | Target::TextureDetail
+            | Target::ReflectionResolution
             | Target::FirstPerson
             | Target::FirstPersonFov
             | Target::ScreenEffect(_)
@@ -995,6 +1024,8 @@ unsafe fn put(block: *mut u8, target: Target, v: f64) {
             | Target::TrafficDensity
             | Target::PanelScale
             | Target::RainFix
+            | Target::StickSensitivity(_)
+            | Target::StickCurve(_)
             | Target::PerfAlerts => {}
         }
     }
@@ -1841,6 +1872,21 @@ mod tests {
         let def = SETTINGS.iter().find(|d| d.key == "frame_rate").unwrap();
         let highest = def.choices.iter().map(|c| c.value).fold(f64::MIN, f64::max);
         assert_eq!(highest, f64::from(larp_gpu::overlay::advisor::HIGHEST_CAP));
+    }
+
+    #[test]
+    fn full_reflections_are_opt_in_and_require_a_restart() {
+        let def = SETTINGS.iter().find(|d| d.key == "reflection_resolution").unwrap();
+        assert_eq!(env(def), None);
+        assert!(matches!(def.when, When::Start(_)));
+        assert!(!def.target.in_block());
+        assert_eq!(def.target.layer_default(), Some("auto"));
+        assert_eq!(parse(def, "default"), Some(None));
+        assert_eq!(parse(def, "Auto"), Some(None));
+        assert_eq!(parse(def, "Full"), Some(Some(0)));
+        assert_eq!(def.choices[0].value, 1.0);
+        assert_eq!(parse(def, "extra"), None);
+        assert!(file::default_text().contains("reflection_resolution = default\n"));
     }
 
     #[test]

@@ -39,7 +39,7 @@ pub enum Trial {
     Control, Quality, Translate6, Render6, Paced, Submit, Upload, Sweep, Stream, Workers, Cache, Combined, Resident, Prebind, Streaming, Adaptive, AdaptiveHd, ExtendedHd, PerformanceHd, FoliageHd, MaterialHd, RtOffHd, SavedRtOff,
 }
 
-// The packaged 0.7.6 runtime rejects named scales on the environment path.
+// The packaged 0.7.7 runtime rejects named scales on the environment path.
 const QUALITY_SCALE: &str = "0.6666666666666666";
 
 impl Trial {
@@ -342,7 +342,7 @@ impl LaunchMode {
             // GPU submission order and the runtime's memory/worker limits.
             cmd.env("LARP_THIN_LARGEST_FIRST", "1");
             if self.predictive() || self.ultra() {
-                // 0.7.6 gates both predictions on Auto and checks RAM and GPU headroom.
+                // 0.7.7 gates both predictions on Auto and checks RAM and GPU headroom.
                 // Keep detailed GPU timestamp queries out of the comparison runs.
                 cmd.env("LARP_CARD_TIMES", "0")
                     .env("LARP_LAZY_PIPELINES", "1")
@@ -675,7 +675,7 @@ fn warn_foreign_shaders(config: &Config, root: &Path, output: &mut Output) {
         ""
     };
     output.note(&format!(
-        "Warning: found {} foreign file(s) in shader-replace{marker} — foreign shader packs can cause missing pipelines or a black 3D world. Check the shader folder against the 0.7.6 package.",
+        "Warning: found {} foreign file(s) in shader-replace{marker} — foreign shader packs can cause missing pipelines or a black 3D world. Check the shader folder against the 0.7.7 package.",
         audit.foreign_files.len(),
     ));
 }
@@ -924,7 +924,7 @@ fn stability_only_changes_scheduling() {
 }
 
 fn personal_runtime(child: &mut Command) {
-    // Let 0.7.6 scale compiler concurrency and release unused shader bytes.
+    // Let 0.7.7 scale compiler concurrency and release unused shader bytes.
     child.env_remove("LARP_WAIT_PIPELINES")
         .env_remove("LARP_QUAD_VARIANT_WAIT");
 }
@@ -1123,6 +1123,9 @@ fn prepare_command_inner(config: &Config, root: &Path, kind: Kind, force_dlss_fg
     }
 
     configure_renderer(&mut child, launch);
+    ensure!(matches!(launch.packet_order.as_str(), "off" | "oldest" | "tail"), "Invalid streaming priority");
+    child.env("LARP_PACKET_ORDER", &launch.packet_order);
+    configure_ntc(&mut child, root, launch)?;
     child
         .env("LARP_RT", "hardware")
         .env(
@@ -1935,8 +1938,8 @@ impl Runner {
             mode.configure(&mut first);
             trial.apply(mode, &mut first);
             configure_vision(&mut first, &config.launch, mode);
-            // These two launch overrides depend on the early submission path.
-            if config.launch.prepare_on_close || config.launch.submission_index {
+            // Explicitly opt back into early submission after profile overrides.
+            if config.launch.prepare_on_close {
                 first.env("LARP_SEND_AS_PREPARED", "1");
             }
             if !changes.is_empty() {
@@ -3524,10 +3527,9 @@ fn personal_launch_preserves_graphics_and_clears_benchmark_waits() {
 fn configure_renderer(child: &mut Command, launch: &crate::config::LaunchOptions) {
     for (key, enabled) in [
         ("LARP_LOCAL_SHADOW_ISOLATION", launch.shadow_isolation),
-        ("VODKA_DESC_FASTPATH", launch.descriptor_fast_path),
-        ("VODKA_DESC_BATCH_CMP", launch.descriptor_batch),
-        ("VODKA_PREP_AT_CLOSE", launch.prepare_on_close),
-        ("VODKA_SENDPREP_INDEX", launch.submission_index),
+        ("LARP_COPY_SLAB_BUDGET", launch.copy_budget),
+        ("LARP_COPY_SLAB_BINS", launch.copy_bins),
+        ("LARP_TIGHT_ALIGNMENT", launch.tight_alignment),
         ("VODKA_BLAS_FAST_TRACE_FIT", launch.fast_trace_blas),
         ("VODKA_RTAS_OPT", launch.rt_build_batches),
     ] {
@@ -3546,7 +3548,8 @@ fn renderer_switches_are_independent_and_preserve_legacy_defaults() {
     };
     let defaults = vars(&launch);
     assert_eq!(defaults["LARP_LOCAL_SHADOW_ISOLATION"], "1");
-    assert_eq!(defaults.values().filter(|v| *v == "1").count(), 1);
+    assert_eq!(defaults["LARP_TIGHT_ALIGNMENT"], "1");
+    assert_eq!(defaults.values().filter(|v| *v == "1").count(), 2);
     launch.fast_trace_blas = true;
     let saved = serde_json::to_string(&launch).unwrap();
     let mut updated = vars(&serde_json::from_str(&saved).unwrap());
@@ -3629,4 +3632,47 @@ fn world_and_real_frame_pacing_do_not_override_saved_fps_or_enable_rt() {
     let old = env(&opts, LaunchMode::VisionBalancedFg, Trial::ExtendedHd);
     assert_eq!(old["NED_FG_PACING"], "0");
     assert!(!old.contains_key("NED_WORLD_LAYERS"));
+}
+
+fn configure_ntc(child: &mut Command, root: &Path, launch: &config::LaunchOptions) -> Result<()> {
+    const KEYS: &[&str] = &[
+        "VODKA_TEXTURE_NTC_BC1", "VODKA_NTC_RESIDENT", "VODKA_NTC_STAGE_RESIDENT",
+        "VODKA_NTC_LINK_SHADERS", "VODKA_NTC_SHADER_HASH", "VODKA_NTC_CACHE_DIR",
+        "VODKA_NTC_DLL", "VODKA_NTC_CLI", "VODKA_NTC_HELPER_DXIL", "VODKA_NTC_TRANSCODE_DXIL",
+        "VODKA_NTC_DXC_DLL", "VODKA_NTC_PYTHON", "VODKA_NTC_BATCH_HELPER", "VODKA_NTC_CHAIN_HELPER",
+        "VODKA_NTC_STARTUP_SECONDS", "VODKA_NTC_STARTUP_WORKERS", "VODKA_NTC_GPU_THRESHOLD",
+    ];
+    let inherited_python = std::env::var_os("VODKA_NTC_PYTHON");
+    let inherited_cache = std::env::var_os("VODKA_NTC_CACHE_DIR");
+    for key in KEYS { child.env_remove(key); }
+    if launch.ntc_mode == "off" { return Ok(()); }
+    anyhow::ensure!(root.join("ntc-enabled").is_file(), "Neural textures require the optional NTC build. Switch Neural textures off for the standard runtime.");
+    let files = ["ntc/libntc.dll", "ntc/ntc-cli.exe", "ntc/dstorage.dll", "ntc/dstoragecore.dll",
+        "ntc/ntc-mapped-helper.dxil", "ntc/ntc-transcode.dxil", "dxc/dxcompiler.dll", "dxc/dxil.dll", "tools/texture_ntc_batch.py",
+        "tools/texture_ntc_chain.py"];
+    let base = std::iter::once(root).chain(root.parent()).find(|base| files.iter().all(|f| base.join(f).is_file()));
+    let Some(base) = base else {
+        anyhow::ensure!(launch.ntc_mode != "on", "NTC runtime files are missing beside the NTC-enabled VI.CE runtime");
+        return Ok(());
+    };
+    let bundled_python = base.join("python/python.exe");
+    let python = inherited_python.unwrap_or_else(|| {
+        if bundled_python.is_file() { bundled_python.into_os_string() } else { "python".into() }
+    });
+    child.env("VODKA_TEXTURE_NTC_BC1", "*")
+        .env("VODKA_NTC_RESIDENT", "1").env("VODKA_NTC_STAGE_RESIDENT", "1")
+        .env("VODKA_NTC_LINK_SHADERS", "1")
+        .env("VODKA_NTC_CACHE_DIR", inherited_cache.unwrap_or_else(|| base.join("ntc-cache").into_os_string()))
+        .env("VODKA_NTC_DLL", base.join("ntc/libntc.dll"))
+        .env("VODKA_NTC_CLI", base.join("ntc/ntc-cli.exe"))
+        .env("VODKA_NTC_HELPER_DXIL", base.join("ntc/ntc-mapped-helper.dxil"))
+        .env("VODKA_NTC_TRANSCODE_DXIL", base.join("ntc/ntc-transcode.dxil"))
+        .env("VODKA_NTC_DXC_DLL", base.join("dxc/dxcompiler.dll"))
+        .env("VODKA_NTC_PYTHON", python)
+        .env("VODKA_NTC_BATCH_HELPER", base.join("tools/texture_ntc_batch.py"))
+        .env("VODKA_NTC_CHAIN_HELPER", base.join("tools/texture_ntc_chain.py"))
+        .env("VODKA_NTC_STARTUP_SECONDS", "360")
+        .env("VODKA_NTC_STARTUP_WORKERS", "4")
+        .env("VODKA_NTC_GPU_THRESHOLD", "75");
+    Ok(())
 }

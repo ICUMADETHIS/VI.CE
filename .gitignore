@@ -21,3 +21,5 @@ session.lock
 *.zip
 .env
 .env.*
+
+/Launcher/vice/src-tauri/gen/

@@ -22,22 +22,22 @@
 
 <main>
 <article class="bulletin" aria-label="Latest update">
-  <div class="postMeta"><i></i>Latest update<span>0.1.0</span></div>
-  <h2>After dark in VI•CE</h2>
-  <p>Explore Nocturne lighting, four graphics presets and the redesigned in-game displays.</p>
+  <div class="postMeta"><i></i>Latest update<span>0.1.1</span></div>
+  <h2>On the road</h2>
+  <p>New texture streaming controls, shader caching and frame pacing.</p>
   <button id="readPost">Read release notes <span aria-hidden="true">↗</span></button>
  </article>
  <dialog id="post" aria-labelledby="releaseTitle">
-  <div class="postArt"><em>Release notes &nbsp; / &nbsp; 0.1.0</em><h1 id="releaseTitle">After dark in VI•CE</h1></div>
+  <div class="postArt"><em>Release notes &nbsp; / &nbsp; 0.1.1</em><h1 id="releaseTitle">On the road</h1></div>
   <div class="notes">
-   <h2>Nocturne</h2><p>Cool shadows and softer streetlights. Choose Nocturne under Advanced → ReShade for Saved settings, or Atmosphere for NED profiles.</p>
-   <h2>Four graphics presets</h2><p>Start in Simple and choose a preset for your hardware. Advanced keeps the individual controls available.</p>
-   <h2>On the road</h2><p>Press F9 for performance readings and F10 to adjust in-game settings. The window title now stays VI.CE.</p>
+   <h2>First launch</h2><p>Allow extra time for shaders and pipelines to rebuild once. Keep your existing cache.</p>
+   <h2>Streaming</h2><p>Try Read priority in Advanced to compare hitching on the same route. Off keeps the original order.</p>
+   <h2>Reflections</h2><p>Full resolution uses more GPU time and memory. Select it under Lighting and restart the game to apply.</p>
    <form method="dialog"><button>Close</button></form>
   </div>
  </dialog>
  <dialog id="install" aria-labelledby="locateTitle">
-   <em>Welcome to VI•CE &nbsp; / &nbsp; 0.1.0</em><h1 id="locateTitle">Locate your game</h1>
+   <em>Welcome to VI•CE &nbsp; / &nbsp; 0.1.1</em><h1 id="locateTitle">Locate your game</h1>
    <p>Select your installed game folder containing game_scarlett_master.exe and appdata0.rpf. Saves and settings stay in this launcher’s folder.</p>
    <p id="locationError" role="alert"></p>
    <div class="utility"><button id="quitSetup">Close</button><button id="locate">Choose folder</button></div>
@@ -53,7 +53,7 @@
 
   </div>
  </div>
- <div class="strip"><span>VI•CE &nbsp; / &nbsp; NED VISION &nbsp; 0.1.0</span><div class="playtime" title="Total across all sessions on this installation, including loading and pauses"><svg aria-hidden="true" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/></svg>Total playtime <strong id="playtime">0h 00m 00s</strong></div><span><kbd>F9</kbd> Performance &nbsp;&nbsp; <kbd>F10</kbd> Settings</span></div>
+ <div class="strip"><span>VI•CE &nbsp; / &nbsp; NED VISION &nbsp; 0.1.1</span><div class="playtime" title="Total across all sessions on this installation, including loading and pauses"><svg aria-hidden="true" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/></svg>Total playtime <strong id="playtime">0h 00m 00s</strong></div><span><kbd>F9</kbd> Performance &nbsp;&nbsp; <kbd>F10</kbd> Settings</span></div>
 </main>
 <dialog id="panel" aria-labelledby="heading">
  <aside><div class="identity"><img src="vice.png" alt="VI•CE"><small>Powered By <b>NED</b></small></div>
@@ -72,7 +72,7 @@
 <button data-tab="sessions"><svg aria-hidden="true" viewBox="0 0 24 24"><path d="M2 12h5l3-8 4 16 3-8h5"/></svg>Session history</button>
 <button data-tab="tools"><svg aria-hidden="true" viewBox="0 0 24 24"><path d="M3 7h5m4 0h9M3 17h10m4 0h4M8 5h4v4H8zM13 15h4v4h-4z"/></svg>Launcher</button>
 </nav>
- <div class="build">NED VISION &nbsp; / &nbsp; 0.1.0</div></aside>
+ <div class="build">NED VISION &nbsp; / &nbsp; 0.1.1</div></aside>
  <div class="workspace">
  <div class="top"><h1 id="heading">Launch profile</h1>
  <input type="search" id="search" placeholder="Search settings" aria-label="Search all settings">
@@ -210,7 +210,7 @@
    <div id="prefs"></div>
 
    <div class="utility"><button id="shaders">Prepare shaders</button><button id="logs">Open logs</button></div>
-   <small>VI•CE 0.1.0 &nbsp; / &nbsp; Windows edition<br>License notices are included in the installation folder.</small>
+   <small>VI•CE 0.1.1 &nbsp; / &nbsp; Windows edition<br>License notices are included in the installation folder.</small>
  </section>
  <div class="actions"><span id="feedback" role="status"></span><button id="undo" disabled>Discard</button><button id="apply" disabled>Apply changes</button></div>
  </div>
