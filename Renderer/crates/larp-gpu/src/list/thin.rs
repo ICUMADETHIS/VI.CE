@@ -1906,19 +1906,31 @@ fn largest_first() -> bool {
     })
 }
 
-// Adapted from Tequila v0.2.0. Only reorder translation work, never the
-// submission slots. Cache each key once as workers advance during the sort.
+type SubmissionRanks = crate::host::FastMap<usize, usize>;
+
+#[cfg(test)]
 fn promote_pending(
     pending: &mut [Arc<Recording>],
     queue: &Mutex<ReadyQueue>,
     by_size: bool,
 ) -> (Option<Arc<Recording>>, usize) {
+    promote_ranked(pending, queue, by_size, &mut SubmissionRanks::default())
+}
+
+// Adapted from Tequila v0.2.0. Only reorder translation work, never the
+// submission slots. Cache each key once as workers advance during the sort.
+fn promote_ranked(
+    pending: &mut [Arc<Recording>],
+    queue: &Mutex<ReadyQueue>,
+    by_size: bool,
+    ranks: &mut SubmissionRanks,
+) -> (Option<Arc<Recording>>, usize) {
     if pending.len() > 1 && (by_size || pending.iter().any(|r| r.kind != 0)) {
         pending.sort_by_cached_key(|r| std::cmp::Reverse(work_key(r, by_size)));
     }
     if pending.len() >= 16 {
-        // Pending holds the pointers live. Rank duplicates by their first slot.
-        let mut ranks = crate::host::FastMap::default();
+        // Submission slots keep all pointers live through the last steal.
+        // Rank duplicates by their first slot, even after pending shrinks.
         ranks.reserve(pending.len());
         for (rank, rec) in pending.iter().enumerate() {
             ranks.entry(Arc::as_ptr(rec) as usize).or_insert(rank);
@@ -1967,6 +1979,41 @@ fn promote_pending(
     (first, wake)
 }
 
+/// Steal in the same priority order as promotion. With a large batch, search
+/// the ready queue once under its shared lock instead of once per recording.
+fn steal_pending(
+    pending: &[Arc<Recording>],
+    ranks: &SubmissionRanks,
+) -> Option<Arc<Recording>> {
+    let mut ready = held(&READY);
+    let queue = &mut ready.queue;
+    if queue.is_empty() {
+        return None;
+    }
+    let index = if ranks.is_empty() || pending.len() <= 2 {
+        pending.iter().find_map(|rec| queue.iter().position(|r| Arc::ptr_eq(r, rec)))?
+    } else {
+        let first = Arc::as_ptr(&pending[0]) as usize;
+        let mut best = None;
+        let mut best_rank = usize::MAX;
+        for (i, rec) in queue.iter().enumerate() {
+            let ptr = Arc::as_ptr(rec) as usize;
+            if ptr == first {
+                best = Some(i);
+                break;
+            }
+            if let Some(&rank) = ranks.get(&ptr)
+                && rank < best_rank && !rec.done()
+            {
+                best_rank = rank;
+                best = Some(i);
+            }
+        }
+        best?
+    };
+    queue.remove(index)
+}
+
 /// The lists of ours for the title lists of a submission, in order, each
 /// translated to its end (lists not written down as they are).
 ///
@@ -1987,8 +2034,8 @@ pub(crate) fn submitted(lists: &[This]) -> Vec<This> {
     let mut inline_lists = 0usize;
     let mut waits = 0usize;
     let mut out = Vec::with_capacity(lists.len());
-    let mut slots: Vec<Option<Arc<Recording>>> = Vec::with_capacity(lists.len());
-    let mut pending: Vec<Arc<Recording>> = Vec::new();
+    let mut slots = smallvec::SmallVec::<[Option<Arc<Recording>>; 8]>::with_capacity(lists.len());
+    let mut pending = smallvec::SmallVec::<[Arc<Recording>; 8]>::new();
     // Pre-mark every incomplete recording in this batch before closing any list
     // so workers waking or hitting a chunk boundary immediately see the full
     // batch (including large recordings near the end of `lists`).
@@ -2035,8 +2082,9 @@ pub(crate) fn submitted(lists: &[This]) -> Vec<This> {
                 boost_owner(rec, false);
             }
         }
+        let measure = threshold != 0 || crate::host::hitch_threshold_us() != 0;
         let mut run_inline = |rec: Arc<Recording>| {
-            let start = (threshold != 0).then(std::time::Instant::now);
+            let start = measure.then(std::time::Instant::now);
             rec.run_guarded();
             if let Some(start) = start {
                 inline_us += start.elapsed().as_micros() as u64;
@@ -2045,7 +2093,8 @@ pub(crate) fn submitted(lists: &[This]) -> Vec<This> {
         };
         // Claim the first (largest) queued recording and leave the rest at the
         // front of `READY` for workers, waking any idle workers immediately.
-        let (first, wake) = promote_pending(&mut pending, &READY, by_size);
+        let mut ranks = SubmissionRanks::default();
+        let (first, wake) = promote_ranked(&mut pending, &READY, by_size, &mut ranks);
         wake_workers(wake);
         if let Some(rec) = first {
             run_inline(rec);
@@ -2059,18 +2108,7 @@ pub(crate) fn submitted(lists: &[This]) -> Vec<This> {
                 break;
             }
             if check_ready {
-                let claimed = {
-                    let mut ready = held(&READY);
-                    let mut found = None;
-                    for rec in &pending {
-                        if let Some(pos) = ready.queue.iter().position(|r| Arc::ptr_eq(r, rec)) {
-                            found = ready.queue.remove(pos);
-                            break;
-                        }
-                    }
-                    found
-                };
-                if let Some(rec) = claimed {
+                if let Some(rec) = steal_pending(&pending, &ranks) {
                     run_inline(rec);
                     continue;
                 }
@@ -2089,7 +2127,7 @@ pub(crate) fn submitted(lists: &[This]) -> Vec<This> {
             let target = &pending[0];
             let inner = held(&target.inner);
             if !target.done() {
-                let start = (threshold != 0).then(std::time::Instant::now);
+                let start = measure.then(std::time::Instant::now);
                 let notified = target.wait_for_change(inner, true, std::time::Duration::from_millis(5));
                 if !notified {
                     check_ready = true;
@@ -2127,6 +2165,8 @@ pub(crate) fn submitted(lists: &[This]) -> Vec<This> {
     out.truncate(written);
     let total_us = thin_t0.elapsed().as_micros() as u64;
     crate::host::note_hitch_us(crate::host::HITCH_THIN_WAIT, total_us);
+    crate::host::note_hitch_us(crate::host::HITCH_THIN_INLINE, inline_us);
+    crate::host::note_hitch_us(crate::host::HITCH_THIN_SLEEP, sleep_us);
     if threshold != 0 && total_us >= threshold {
         tracing::info!(
             total_us, closed_us, inline_us, sleep_us, inline_lists, waits, incomplete,

@@ -2027,7 +2027,12 @@ pub(crate) const HITCH_REFLEX: usize = 6;
 pub(crate) const HITCH_FRAME_WAIT: usize = 7;
 pub(crate) const HITCH_HEAPFEED: usize = 8;
 pub(crate) const HITCH_PSO_WAIT: usize = 9;
-static HITCH_US: [std::sync::atomic::AtomicU64; 10] = [const { std::sync::atomic::AtomicU64::new(0) }; 10];
+// Components of HITCH_THIN_WAIT, never additional time to add to it.
+pub(crate) const HITCH_THIN_INLINE: usize = 10;
+pub(crate) const HITCH_THIN_SLEEP: usize = 11;
+const HITCH_SLOTS: usize = HITCH_THIN_SLEEP + 1;
+static HITCH_US: [std::sync::atomic::AtomicU64; HITCH_SLOTS] =
+    [const { std::sync::atomic::AtomicU64::new(0) }; HITCH_SLOTS];
 static HITCH_DRAWN_PREV: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 
 #[inline]
@@ -2037,7 +2042,7 @@ pub(crate) fn note_hitch_us(slot: usize, us: u64) {
     }
 }
 
-fn hitch_threshold_us() -> u64 {
+pub(crate) fn hitch_threshold_us() -> u64 {
     static THRESH: OnceLock<u64> = OnceLock::new();
     *THRESH.get_or_init(|| {
         std::env::var("LARP_HITCH_MS")
@@ -17465,6 +17470,8 @@ impl Meter {
                     pre_prep_ms = format_args!("{:.1}", h_us[HITCH_PRE_PREP] as f64 / 1e3),
                     gpu_wait_ms = format_args!("{:.1}", h_us[HITCH_GPU_WAIT] as f64 / 1e3),
                     thin_wait_ms = format_args!("{:.1}", h_us[HITCH_THIN_WAIT] as f64 / 1e3),
+                    thin_inline_ms = format_args!("{:.1}", h_us[HITCH_THIN_INLINE] as f64 / 1e3),
+                    thin_sleep_ms = format_args!("{:.1}", h_us[HITCH_THIN_SLEEP] as f64 / 1e3),
                     reflex_ms = format_args!("{:.1}", h_us[HITCH_REFLEX] as f64 / 1e3),
                     frame_wait_ms = format_args!("{:.1}", h_us[HITCH_FRAME_WAIT] as f64 / 1e3),
                     heapfeed_ms = format_args!("{:.1}", h_us[HITCH_HEAPFEED] as f64 / 1e3),

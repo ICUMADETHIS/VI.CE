@@ -31,6 +31,25 @@ This Windows candidate is based on VODKA v0.7.7 (6a4f304a). The active launcher 
 
 Compiled locally only. No performance figures are available for this revision.
 
+## Frame time review after d296ebe
+
+The only available session log was recorded before d296ebe. It covers about 31 seconds of complete DLSS gameplay windows. No performance numbers below measure the new renderer.
+
+| Observation from that session | Implication for this revision |
+| --- | --- |
+| 30.0 base FPS, median 33.3 ms. Across six complete windows, p95 ranged from 33.7 to 34.9 ms and the longest frame took 49.0 ms. | Keep the existing frame clock. Short samples cannot establish sustained performance in heavy traffic. |
+| A 917 ms world-entry frame reported 656.9 ms in deferred-list submission, 121.7 ms of preparation and 52.1 ms of pipeline waits. | Prioritize translation and late pipeline work. These counters overlap. The original translation counter includes active work, queue operations and sleep. |
+| Two simultaneous cleanup reports released about 574 MiB of shader bytecode. The next memory sample had over 12 GiB of physical RAM available. | Avoid duplicate cleanup and let late pipeline creation reuse resident bytecode when memory permits. This is a plausible cause of extra I/O, not a measured attribution of the hitch. |
+| Last GPU memory sample showed 4,886 MiB in use against a 10,259 MiB budget. | No increase in texture pressure or quality reductions. A zero GPU wait counter does not establish how long the GPU spent shading. |
+
+### Runtime behavior
+
+- Automatic DXIL retention uses a 768 MiB threshold and requires at least 6 GiB each of available physical memory and commit. These are cleanup thresholds, not a fixed allocation. Existing explicit `LARP_SHED_DXIL` overrides take precedence. Cleanup runs at phase boundaries or on the progress thread when the queue is idle. Only bytecode with a matching disk entry is eligible.
+- Command translation keeps original submission order. Large batches reuse promotion ranks to find queued work. Small batches use inline storage for up to eight slots and pending recordings.
+- Texture workers combine duplicate wakeups and drain deferred reads in place, preserving per-address order. Ray tracing reuses an identical barrier list within one recording and issues barriers at every original boundary.
+- In hitch logs, `thin_inline_ms` measures command translation by the submitter and `thin_sleep_ms` measures its condition-variable waits, including wake and lock reacquisition. Both are contained in `thin_wait_ms`. The remaining time includes scheduling, closing lists, resolving handles and lock contention.
+- No shader replacements, graphics settings, presentation timing, display resolution or frame generation options changed in this revision.
+
 ## Differences from 0.1.0
 
 VODKA 0.7.7 now owns descriptor reuse, command submission and buffer allocation. The previous experimental ReBAR direct mapping, separate asynchronous RT build queue, descriptor batch and submission index paths are retired in this branch. Early submission uses the upstream send-as-prepared option. VI.CE retains local shadow isolation, real-frame pacing, NED lighting and texture overrides, startup pipeline prediction and custom overlays.

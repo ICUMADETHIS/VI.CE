@@ -1623,7 +1623,12 @@ impl Shard {
     }
 
     fn wake_deferred(&self) {
-        self.deferred_woken.store(true, std::sync::atomic::Ordering::Release);
+        // Only the first settlement since the last scan has to wake the
+        // worker. Its swap(false) precedes scanning all blocked addresses.
+        if self.deferred_woken.swap(true, std::sync::atomic::Ordering::AcqRel) {
+            return;
+        }
+        // Synchronize with the check immediately before the condvar wait.
         let _waiting = lock(&self.waiting);
         self.ready.notify_one();
     }
@@ -1646,22 +1651,20 @@ impl Shard {
         if blocked.is_empty() {
             return;
         }
-        let ready_addrs: Vec<u64> = blocked
-            .iter()
-            .filter_map(|(&addr, q)| q.front().is_some_and(|head| !head.state().pending()).then_some(addr))
-            .collect();
-        for addr in ready_addrs {
-            let Some(mut q) = blocked.remove(&addr) else {
-                continue;
-            };
-            while let Some(late) = q.pop_front() {
-                if !late.try_read_background(|| read(&late)) {
-                    q.push_front(late);
-                    blocked.insert(addr, q);
-                    break;
-                }
+        // This map belongs to one worker. Drain each unblocked FIFO in place
+        // without allocating a key list or rehashing partially drained queues.
+        blocked.retain(|_, q| {
+            if q.front().is_some_and(|head| head.state().pending()) {
+                return true;
             }
-        }
+            while let Some(late) = q.front() {
+                if !late.try_read_background(|| read(late)) {
+                    return true;
+                }
+                q.pop_front();
+            }
+            false
+        });
     }
 
     fn run_with(

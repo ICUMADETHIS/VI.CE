@@ -6554,6 +6554,9 @@ fn record_jobs(
         // (always true when both `VODKA_RTAS_SCOPED_BARRIERS=0` and
         // `VODKA_RTAS_OPT_V2=0`, so an inter-build barrier stays global).
         let mut batch = (descs.len() > 1).then(BuildBatch::default);
+        // Resource membership is fixed before recording. Only the barrier
+        // positions depend on per-build overlap and BLAS/TLAS transitions.
+        let mut between = None;
         for ((desc, k, slot), (at, scratch_size, result_size)) in descs.iter_mut().zip(build_memory) {
             desc.ScratchAccelerationStructureData = match at {
                 Ok(title) => title,
@@ -6568,12 +6571,15 @@ fn record_jobs(
                     scratch_size,
                 )
             }) {
-                build.ResourceBarrier(&build_barriers_with_scratch(
-                    &build_resources,
-                    scratch.as_ref(),
-                    &title_scratch_resources,
-                    unresolved_title_scratch,
-                ));
+                let barriers = between.get_or_insert_with(|| {
+                    build_barriers_with_scratch(
+                        &build_resources,
+                        scratch.as_ref(),
+                        &title_scratch_resources,
+                        unresolved_title_scratch,
+                    )
+                });
+                build.ResourceBarrier(barriers.as_slice());
             }
             let info = slot.filter(|s| s.query).map(|s| D3D12_RAYTRACING_ACCELERATION_STRUCTURE_POSTBUILD_INFO_DESC {
                 DestBuffer: post_gpu + 8 * u64::from(s.index),
@@ -6583,11 +6589,14 @@ fn record_jobs(
         }
         // Also order the shared position/instance pool, counters, title scratch
         // and later title writes to inputs read here, including on rehydrate.
-        let mut after = vec![uav_barrier()];
         if let Some(p) = &post {
-            after.push(transition(&p.resource, D3D12_RESOURCE_STATE_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_COPY_SOURCE));
+            build.ResourceBarrier(&[
+                uav_barrier(),
+                transition(&p.resource, D3D12_RESOURCE_STATE_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_COPY_SOURCE),
+            ]);
+        } else {
+            build.ResourceBarrier(&[uav_barrier()]);
         }
-        build.ResourceBarrier(&after);
     }
     if transient != 0 {
         recording.transient = Some(CountedBytes::new(&TRANSIENT, transient));
@@ -7567,7 +7576,8 @@ fn build_barriers(
 
 /// Adds `resource` to the distinct build destinations `resources`.
 fn collect_build_resource(resources: &mut Vec<ID3D12Resource>, resource: &ID3D12Resource) {
-    if resources.iter().all(|r| r.as_raw() != resource.as_raw()) {
+    // Adjacent builds commonly use successive ranges of the same slab.
+    if resources.iter().rev().all(|r| r.as_raw() != resource.as_raw()) {
         resources.push(resource.clone());
     }
 }

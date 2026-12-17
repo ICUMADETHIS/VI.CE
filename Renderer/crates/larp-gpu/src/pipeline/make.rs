@@ -2250,7 +2250,7 @@ pub fn wait_until_all_made() {
     }
     set_worker_phase(&AT_PHASES, false);
     sync_driver_compiler_priority(false);
-    super::shed_dxil();
+    maintain_dxil(true);
     let held_ms = began.elapsed().as_millis() as u64;
     super::blobs::report_cache_reuse("render phases");
     tracing::info!(
@@ -2505,6 +2505,47 @@ impl ProgressWindow {
     }
 }
 
+/// Keep translated bytes through world entry when RAM and commit allow it.
+/// An explicit LARP_SHED_DXIL still selects the original on/off policy.
+/// Serving a late PSO from RAM avoids reopening and decoding its shader files.
+fn maintain_dxil(phase_boundary: bool) {
+    const HEADROOM: u64 = 6 << 30;
+    const RETAIN_LIMIT: u64 = 768 << 20;
+    const TRIM_BATCH: u64 = 8 << 20;
+    static EXPLICIT: OnceLock<bool> = OnceLock::new();
+    static LAST: Mutex<Option<(u64, Instant)>> = Mutex::new(None);
+    if !super::shed_dxil_enabled() {
+        return;
+    }
+    // The final phase and the progress thread can observe the same drain.
+    // This private lock never blocks a worker or waits for a competing sweep.
+    let Ok(mut last) = LAST.try_lock() else { return };
+    let held = super::kept()[3];
+    if held == 0 || WAITING.load(Ordering::Acquire) != 0 {
+        return;
+    }
+    let forced = *EXPLICIT.get_or_init(|| std::env::var_os("LARP_SHED_DXIL").is_some());
+    let free = avail_memory_headroom().map_or(0, |(commit, ram)| commit.min(ram));
+    if !forced && held <= RETAIN_LIMIT && free >= HEADROOM {
+        static REPORTED: std::sync::Once = std::sync::Once::new();
+        if phase_boundary {
+            REPORTED.call_once(|| tracing::info!(held_mb = held >> 20, free_mb = free >> 20,
+                "pipelines: retaining shader bytecode for world entry"));
+        }
+        return;
+    }
+    if let Some((remaining, when)) = *last {
+        let growth = held.saturating_sub(remaining);
+        // Retry failed disk probes occasionally, even without growth. Avoid
+        // rescanning thousands of immutable entries after every small batch.
+        if growth < TRIM_BATCH && when.elapsed() < Duration::from_secs(60) {
+            return;
+        }
+    }
+    super::shed_dxil();
+    *last = Some((super::kept()[3], Instant::now()));
+}
+
 /// Starts the thread that shows the queue's progress across the top of
 /// the picture while pipelines are being made, a bar and "made / of" for
 /// the batch since the queue was last empty, and that ends the hold.
@@ -2518,6 +2559,7 @@ fn progress(baseline: ProgressCounts) {
         let mut shown = None;
         let mut window = ProgressWindow::new(baseline);
         let mut stall = StallWatch::default();
+        let mut last_trim_check = Instant::now();
         loop {
             std::thread::sleep(Duration::from_millis(250));
             let waiting = WAITING.load(Ordering::Relaxed);
@@ -2544,9 +2586,15 @@ fn progress(baseline: ProgressCounts) {
                         preload_ram_skipped = PRELOAD_RAM_SKIPPED.load(Ordering::Relaxed),
                         "pipelines: startup queue drained, switching to steady workers"
                     );
-                    super::shed_dxil();
+                    maintain_dxil(true);
                 }
                 if !HOLD.load(Ordering::Relaxed) {
+                    if !AT_PHASES.load(Ordering::Relaxed)
+                        && last_trim_check.elapsed() >= Duration::from_secs(2)
+                    {
+                        last_trim_check = Instant::now();
+                        maintain_dxil(false);
+                    }
                     batch_from = FINISHED.load(Ordering::Relaxed);
                     if shown.take().is_some() {
                         crate::overlay::hide_top();
@@ -3816,7 +3864,8 @@ fn say_drained() {
     use super::blobs::{LOADED, MADE};
     let peak = PEAK.swap(0, Ordering::Relaxed);
     if peak >= 10 {
-        super::shed_dxil();
+        // The finishing worker can be the submitting thread. Leave disk
+        // probes and shader-table walks to the progress thread.
         tracing::debug!(
             made = MADE.load(Ordering::Relaxed),
             loaded = LOADED.load(Ordering::Relaxed),
