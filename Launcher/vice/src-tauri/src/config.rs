@@ -104,6 +104,8 @@ pub struct LaunchOptions {
     pub copy_budget: bool,
     pub copy_bins: bool,
     pub tight_alignment: bool,
+    #[serde(default)]
+    pub half_hud: bool,
     pub ntc_mode: String,
     pub kept_mips_mb: Option<u64>,
     pub ultimate_edition: bool,
@@ -166,6 +168,7 @@ impl Default for LaunchOptions {
             copy_budget: false,
             copy_bins: false,
             tight_alignment: true,
+            half_hud: false,
             ntc_mode: "off".into(),
             kept_mips_mb: None,
             ultimate_edition: false,

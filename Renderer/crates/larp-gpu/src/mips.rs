@@ -1147,6 +1147,11 @@ fn record_in(slots: &mut [Slot], handle: u64) -> Result<&mut Record, usize> {
 /// with the store's texture of its name if it has one (no read), else a
 /// texture of its own.
 fn open_change(store: &mut Store, r: &mut Record, first: u32, new: (u32, u32)) {
+    // The texture holds the levels from the size cap's on where that is
+    // later (`capped_first`); the handle's target stays the title's level.
+    let title_first = first;
+    let first = capped_first(r, first);
+    let new = (new.0.max(first), new.1.max(first));
     let shape = crate::texevents::handle_shape(&r.key, first);
     let name = r.range.content.filter(|_| !r.range.cpu_read).map(|c| Name { path: c.path, index: c.index, first });
     let found = match (&shape, name) {
@@ -1179,7 +1184,7 @@ fn open_change(store: &mut Store, r: &mut Record, first: u32, new: (u32, u32)) {
     }
     let id = r.next_change;
     r.next_change += 1;
-    r.target = first;
+    r.target = title_first;
     r.changes.push_back(Change {
         id,
         first,
@@ -2478,21 +2483,18 @@ fn detile(
         d.misplaced = true;
         return d;
     }
-    // Each piece's footprint in the upload memory, from its start.
+    // Query each piece's footprint. CPU offsets are packed after GPU-eligible
+    // pieces are removed; GPU preparation assigns its own output offset.
     let mut parts = Vec::with_capacity(pieces.len());
-    let mut total = 0u64;
     for &(level, slice) in &pieces {
         let Some(sub) = subresource(shape, hosted, level, slice) else {
             d.misplaced = true;
             continue;
         };
-        let Some((mut f, rows, row_bytes, n)) = footprint(hosted.desc(), sub) else {
+        let Some((f, rows, row_bytes, n)) = footprint(hosted.desc(), sub) else {
             d.misplaced = true;
             continue;
         };
-        total = total.next_multiple_of(PLACEMENT);
-        f.Offset = total;
-        total += n;
         parts.push((level, slice, sub, f, rows, row_bytes, n));
     }
     if parts.is_empty() {
@@ -2594,6 +2596,14 @@ fn detile(
     }
     if let Some(key) = experiment.ntc {
         if !ntc_misses.is_empty() {
+            // Deferred captures have a separate upload layout. Only misses need
+            // offsets, including native pieces handled by GPU detiling.
+            let mut total = 0u64;
+            for piece in &mut ntc_misses {
+                total = total.next_multiple_of(PLACEMENT);
+                piece.3.Offset = total;
+                total += piece.6;
+            }
             let missing_pieces: Vec<_> = ntc_misses.iter().map(|p| (p.0, p.1)).collect();
             experiment::defer_read(key, layout, shift, offset, bytes, &missing_pieces, &ntc_misses, total);
         }
@@ -2601,7 +2611,7 @@ fn detile(
     if cpu_parts.is_empty() {
         return d;
     }
-    total = 0;
+    let mut total = 0u64;
     for p in &mut cpu_parts {
         total = total.next_multiple_of(PLACEMENT);
         p.3.Offset = total;
@@ -2616,14 +2626,20 @@ fn detile(
     for slice in slices {
         // (The title's slice in the layout as it is; the one slice of a
         // relocated one.)
-        let (r, in_layout) = if whole { (layout.clone(), slice) } else { (relocated(layout, slice, offset, len, &pieces, shift), 0) };
+        let relocated_layout;
+        let (r, in_layout) = if whole {
+            (layout, slice)
+        } else {
+            relocated_layout = relocated(layout, slice, offset, len, &pieces, shift);
+            (&relocated_layout, 0)
+        };
         let these: Vec<&(u32, u32, u32, D3D12_PLACED_SUBRESOURCE_FOOTPRINT, u32, u64, u64)> =
             cpu_parts.iter().filter(|p| p.1 == slice).collect();
         let detile_parts: Vec<crate::texture::Part> = these
             .iter()
             .map(|&&(mip, _, _, footprint, rows, _, _)| crate::texture::Part { mip: mip - shift, slice: in_layout, footprint, rows })
             .collect();
-        if !crate::texture::detile_into(&r, bytes, data, &detile_parts) {
+        if !crate::texture::detile_into(r, bytes, data, &detile_parts) {
             add(NOT_DETILED, 1);
             continue;
         }
@@ -5838,3 +5854,33 @@ mod read_pool_tests {
         assert!(next.cap >= next.len);
     }
 }
+
+/// The first title level a change of `r` to the levels from `first` holds
+/// under the texture size cap (`crate::cardmem::texture_max`): the first
+/// level from `first` on no wider and no higher than the cap, the coarsest
+/// at most. With no cap, and for a texture the title's CPU reads, a shifted
+/// (cube) range, a volume or an array, `first`.
+fn capped_first(r: &Record, first: u32) -> u32 {
+    let cap = crate::cardmem::texture_max();
+    if cap == 0 || r.range.cpu_read || r.range.shifted {
+        return first;
+    }
+    let Some(shape) = crate::texevents::handle_shape(&r.key, 0) else { return first };
+    let desc = &shape.layout().desc;
+    if desc.dimension != larp_formats::texture::Dimension::Tex2d || desc.depth > 1 || desc.mips == 0 {
+        return first;
+    }
+    let mut level = first;
+    while level + 1 < desc.mips && (desc.width >> level).max(desc.height >> level) > cap {
+        level += 1;
+    }
+    if level > first {
+        CAPPED[0].fetch_add(1, Relaxed);
+        CAPPED[1].fetch_add(u64::from(level - first), Relaxed);
+    }
+    level
+}
+
+/// Since the start: changes the size cap moved to a coarser first level,
+/// and the levels it moved them by ([`capped_first`]).
+static CAPPED: [AtomicU64; 2] = [const { AtomicU64::new(0) }; 2];

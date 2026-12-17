@@ -15,6 +15,22 @@ This Windows candidate is based on VODKA v0.7.7 (6a4f304a). The active launcher 
 | [#3714](https://github.com/skuza-oss/vodka/pull/3714) | a55105dd1698 | Pause launcher animations when gameplay is active and the launcher loses focus. |
 | [#3777](https://github.com/skuza-oss/vodka/pull/3777) | e2bb41792449 | Shader pack correction in the upstream UI. VI.CE separately pins its own 183 compiled files, including 3801. |
 
+## Second local performance revision
+
+| Upstream PR | Source revision | Integration |
+| --- | --- | --- |
+| [#2796](https://github.com/skuza-oss/vodka/pull/2796) | 192830104c60 | Block texture reads by address so unrelated work can continue. Split larger warm memory blocks and return uncommitted halves to the allocator. |
+| [#3633](https://github.com/skuza-oss/vodka/pull/3633) | d589d6f2a6b4 | Automatic translation pool capped at six on larger CPUs. Explicit thread counts still take precedence. |
+| [#3822](https://github.com/skuza-oss/vodka/pull/3822) | e5fc4fba8f86 | Optional 1080p HUD targets on shared-pool cards with a display up to 1080p. Disabled by default. |
+| [#3819](https://github.com/skuza-oss/vodka/pull/3819) | ab7b0fcdb4db | Optional 1024, 2048 and 4096 pixel caps or Auto by VRAM budget. Default remains full. |
+| [#3351](https://github.com/skuza-oss/vodka/pull/3351) | 7728860a2c2a | Include requested frame generation in copy admission. Preserve existing compaction policy and 12 GiB threshold. |
+| [#3863](https://github.com/skuza-oss/vodka/pull/3863) | 8f6706463967 | Bound local BLAS rebuild scratch, retain resource ownership for barriers and combine six updated shadow shaders with the existing bounce pass. |
+| [#3859](https://github.com/skuza-oss/vodka/pull/3859) | 729686cf35ac | Split long device loss diagnostics, reject unsupported linear MSAA and avoid redundant mip layout work. Calculate deferred NTC offsets only for misses. |
+| [#3861](https://github.com/skuza-oss/vodka/pull/3861) | 1990e632c598 | Allow aged burst reads to reach normal priority on eligible CPUs. No change when the scheduler has zero burst workers. |
+| [#3816](https://github.com/skuza-oss/vodka/pull/3816) | 67775bd2adc9 | Resolve junctions to find relocated NVIDIA driver caches. |
+
+Compiled locally only. No performance figures are available for this revision.
+
 ## Differences from 0.1.0
 
 VODKA 0.7.7 now owns descriptor reuse, command submission and buffer allocation. The previous experimental ReBAR direct mapping, separate asynchronous RT build queue, descriptor batch and submission index paths are retired in this branch. Early submission uses the upstream send-as-prepared option. VI.CE retains local shadow isolation, real-frame pacing, NED lighting and texture overrides, startup pipeline prediction and custom overlays.

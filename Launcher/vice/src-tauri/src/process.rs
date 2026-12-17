@@ -1125,6 +1125,7 @@ fn prepare_command_inner(config: &Config, root: &Path, kind: Kind, force_dlss_fg
     configure_renderer(&mut child, launch);
     ensure!(matches!(launch.packet_order.as_str(), "off" | "oldest" | "tail"), "Invalid streaming priority");
     child.env("LARP_PACKET_ORDER", &launch.packet_order);
+    child.env("VICE_HALF_HUD", if launch.half_hud { "1" } else { "0" });
     configure_ntc(&mut child, root, launch)?;
     child
         .env("LARP_RT", "hardware")

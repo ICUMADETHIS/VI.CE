@@ -785,28 +785,51 @@ impl Look {
     }
 
     fn room(&self, f: Figures) -> u64 {
-        static RESERVE: std::sync::LazyLock<Option<u64>> = std::sync::LazyLock::new(|| {
-            std::env::var("LARP_COPY_ADMIT_RESERVE_MB").ok()?.trim().parse::<u64>().ok()
-                .map(|mib| mib.saturating_mul(1 << 20))
-        });
-        let upscaler = active_feature_reserve() != 0;
-        let cap = copy_placement_cap(f.budget, upscaler, *RESERVE);
+        let cap = placement_cap_now(f.budget);
         let slabs = crate::ownedslab::reserved().saturating_sub(self.slabs);
         cap.saturating_sub(f.used).saturating_sub(self.placed).saturating_sub(slabs)
     }
 }
 
+/// Live copy placement cap for `budget`, honoring `LARP_COPY_ADMIT_RESERVE_MB`
+/// and adding stacked NGX/FG/Frame Warp reserves on all card sizes while
+/// leaving [`compaction_threshold`] on its stock predicate.
+pub(crate) fn placement_cap_now(budget: u64) -> u64 {
+    static RESERVE: std::sync::LazyLock<Option<u64>> = std::sync::LazyLock::new(|| {
+        std::env::var("LARP_COPY_ADMIT_RESERVE_MB").ok()?.trim().parse::<u64>().ok()
+            .map(|mib| mib.saturating_mul(1 << 20))
+    });
+    let reserve = active_feature_reserve();
+    copy_placement_cap_with_features(budget, reserve != 0, reserve, *RESERVE)
+}
+
 /// Keep the placement reserve separate from texture pressure and compaction.
 /// An explicit zero restores the original cap, including its RR/FG allowance.
-fn copy_placement_cap(budget: u64, upscaler: bool, reserve: Option<u64>) -> u64 {
+/// Otherwise, on `< SHARE_UNDER` cards keep at least the tight-card floor
+/// (`512` / `768 MiB`) and scale up when multiple features stack; on
+/// `>= SHARE_UNDER` cards (12 GB / 16 GB+) subtract `feature_reserve`
+/// (0 when all features are off), clamped at `budget / 2`.
+fn copy_placement_cap_with_features(
+    budget: u64,
+    upscaler: bool,
+    feature_reserve: u64,
+    reserve: Option<u64>,
+) -> u64 {
     let room = match reserve {
         Some(0) => return placement_cap(budget, upscaler),
         Some(bytes) => bytes,
-        None if budget >= SHARE_UNDER => 0,
-        None if upscaler => 768 << 20,
-        None => 512 << 20,
+        None if budget >= SHARE_UNDER => feature_reserve,
+        None if upscaler => feature_reserve.max(768 << 20),
+        None => feature_reserve.max(512 << 20),
     };
     (budget / 10 * 8).saturating_sub(room).max(budget / 2)
+}
+
+/// Keep the placement reserve separate from texture pressure and compaction.
+/// An explicit zero restores the original cap, including its RR/FG allowance.
+#[cfg_attr(not(test), allow(dead_code))]
+fn copy_placement_cap(budget: u64, upscaler: bool, reserve: Option<u64>) -> u64 {
+    copy_placement_cap_with_features(budget, upscaler, 0, reserve)
 }
 
 /// Nonblocking recheck for the shadow owner. The caller owns the mode
@@ -1181,6 +1204,26 @@ mod tests {
         assert!(!l.demote_due(0, true));
     }
     #[test]
+    fn feature_reserve_applies_to_12gb_and_16gb_cards_and_respects_floor_and_env() {
+        let stacked = feature_reserve_bytes(true, true, 3, true);
+        for budget in [SHARE_UNDER, 15 * GIB, 16 * GIB, 24 * GIB] {
+            let base = budget / 10 * 8;
+            assert_eq!(copy_placement_cap_with_features(budget, false, 0, None), base);
+            assert_eq!(copy_placement_cap_with_features(budget, true, stacked, None), base - stacked);
+            // Explicit LARP_COPY_ADMIT_RESERVE_MB=0 restores stock placement_cap.
+            assert_eq!(copy_placement_cap_with_features(budget, true, stacked, Some(0)), base);
+            assert_eq!(
+                copy_placement_cap_with_features(budget, true, stacked, Some(1024 << 20)),
+                base - (1024 << 20)
+            );
+        }
+        // Tight cards keep at least the 512 / 768 MiB floor and clamp at budget / 2.
+        let small = 6 * GIB;
+        assert_eq!(copy_placement_cap_with_features(small, false, 256 << 20, None), small / 10 * 8 - (512 << 20));
+        assert_eq!(copy_placement_cap_with_features(small, true, stacked, None), small / 2);
+    }
+
+    #[test]
     fn cards_with_room_place_as_before_with_the_upscaler_on() {
         for budget in [SHARE_UNDER, 15 * GIB, 16 * GIB, 22 * GIB, 24 * GIB] {
             assert_eq!(placement_cap(budget, true), budget / 10 * 8, "budget {} MB", budget >> 20);
@@ -1234,7 +1277,7 @@ mod tests {
     #[test]
     fn feature_reserve_applies_to_12gb_and_16gb_cards_and_clamps_small_budgets() {
         let stacked = feature_reserve_bytes(true, true, 3, true);
-        for budget in [11 * GIB, 15 * GIB, 16 * GIB, 24 * GIB] {
+        for budget in [SHARE_UNDER, 15 * GIB, 16 * GIB, 24 * GIB] {
             let base = budget / 10 * 8;
             assert_eq!(placement_cap_with_reserve(budget, 0), base);
             assert_eq!(placement_cap_with_reserve(budget, stacked), base - stacked);
@@ -1500,5 +1543,66 @@ mod tests {
             run(&mut p, CALM, LOWER_FRAMES << MOST_BOUNCES);
         }
         assert!(p.bounces <= MOST_BOUNCES);
+    }
+}
+
+/// The player's texture size cap (the fork's texture detail choices), in
+/// texels; 0: none. A streamed texture larger than it holds its levels from
+/// the first one no wider and no higher (`crate::mips` `capped_first`).
+static TEXTURE_MAX: AtomicU64 = AtomicU64::new(0);
+/// The texture detail's automatic choice: the cap follows the card's budget
+/// (2048 texels under 7 GiB, 4096 under 11, none above).
+static TEXTURE_AUTO: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// The player's texture size cap: `texels` (0: none). Takes effect at each
+/// streamed texture's next change of its levels.
+pub fn ask_texture_max(texels: u32) {
+    let texels = if texels == 0 { 0 } else { texels.clamp(256, 16384).next_power_of_two() };
+    if TEXTURE_MAX.swap(u64::from(texels), Relaxed) != u64::from(texels) && texels != 0 {
+        tracing::info!("card memory: streamed textures held on the card at most {texels} texels wide and high");
+    }
+}
+
+/// The player's automatic texture detail: on or off.
+pub fn ask_texture_auto(on: bool) {
+    if TEXTURE_AUTO.swap(on, Relaxed) != on && on {
+        tracing::info!("card memory: streamed textures capped by the card's memory (texture detail auto)");
+    }
+}
+
+/// The texture size cap, in texels; 0: none.
+pub(crate) fn texture_max() -> u32 {
+    if !TEXTURE_AUTO.load(Relaxed) {
+        return TEXTURE_MAX.load(Relaxed) as u32;
+    }
+    auto_texture_max(figures().map(|f| f.budget))
+}
+
+/// The automatic texture size cap for a card budget of `budget` bytes, in
+/// texels; 0: none (also without a usable budget).
+fn auto_texture_max(budget: Option<u64>) -> u32 {
+    const GIB: u64 = 1 << 30;
+    match budget {
+        Some(b) if b != 0 && b < 7 * GIB => 2048,
+        Some(b) if b != 0 && b < 11 * GIB => 4096,
+        _ => 0,
+    }
+}
+
+#[cfg(test)]
+mod texture_max_tests {
+    use super::auto_texture_max;
+    const GIB: u64 = 1 << 30;
+
+    #[test]
+    fn the_automatic_cap_follows_the_card_budget() {
+        // A 6 GB laptop's process budget (5.1 GiB).
+        assert_eq!(auto_texture_max(Some(5226 << 20)), 2048);
+        assert_eq!(auto_texture_max(Some(7 * GIB - 1)), 2048);
+        assert_eq!(auto_texture_max(Some(7 * GIB)), 4096);
+        assert_eq!(auto_texture_max(Some(11 * GIB - 1)), 4096);
+        assert_eq!(auto_texture_max(Some(11 * GIB)), 0);
+        assert_eq!(auto_texture_max(Some(0)), 0);
+        assert_eq!(auto_texture_max(None), 0);
     }
 }

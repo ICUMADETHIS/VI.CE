@@ -266,6 +266,7 @@ function buildSettings(){
   game('render','frame_generation frame_generator reflex frame_warp frame_warp_reach')
   heading('render','Streaming')
   add('render','packetOrder','Read priority',['off','oldest','tail'],'Oldest prioritises waiting reads. Tail prioritises the last reads of a pending request. Off uses standard scheduling.')
+  add('render','halfHud','1080p HUD targets',undefined,'Reduces interface memory on eligible displays up to 1080p with shared GPU memory pools. May soften the HUD. Applies on next launch.')
   add('render','ntcMode','Neural textures',['off','on'],'Requires the optional NTC renderer and NVIDIA tools. Keep off for the standard build.')
   heading('render','Experimental rendering')
   game('render','neural_rendering neural_rendering_scale vrs_enabled')

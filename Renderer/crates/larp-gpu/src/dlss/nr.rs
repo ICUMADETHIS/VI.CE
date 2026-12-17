@@ -267,7 +267,8 @@ pub fn asked() -> bool {
 }
 
 /// Whether Neural Rendering is requested and has not permanently failed in this
-/// session, so `cardmem` should reserve VRAM headroom for its NGX runtime.
+/// session, so `cardmem` should reserve copy-placement headroom for its NGX
+/// runtime.
 pub(crate) fn reserve_active() -> bool {
     asked() && GIVEN_UP.get().is_none()
 }
@@ -2135,6 +2136,7 @@ mod tests {
         let base_cap = card16.budget / 10 * 8;
         assert!(!asked());
         assert!(!reserve_active());
+        assert_eq!(crate::cardmem::placement_cap_now(card16.budget), base_cap);
         assert_eq!(crate::cardmem::compaction_threshold(card16), base_cap);
         assert_eq!(scale(), 1.0);
         assert_eq!(epoch(), 0);
@@ -2142,9 +2144,14 @@ mod tests {
         assert!(asked());
         assert!(reserve_active());
         assert_eq!(
-            crate::cardmem::compaction_threshold(card16),
+            crate::cardmem::placement_cap_now(card16.budget),
             base_cap - (768 << 20),
-            "active NR request must lower live cardmem compaction_threshold on 16 GiB budgets"
+            "active NR request must lower live copy placement cap on 16 GiB budgets"
+        );
+        assert_eq!(
+            crate::cardmem::compaction_threshold(card16),
+            base_cap,
+            "compaction_threshold stays on stock predicate so sparse scan threshold is unchanged"
         );
         assert_eq!(epoch(), 0, "no probe has passed");
         EPOCH.store(PENDING + 1, Relaxed);
@@ -2156,6 +2163,7 @@ mod tests {
         ask(None);
         assert!(!asked());
         assert!(!reserve_active());
+        assert_eq!(crate::cardmem::placement_cap_now(card16.budget), base_cap);
         assert_eq!(crate::cardmem::compaction_threshold(card16), base_cap);
         assert_eq!(epoch(), 0);
     }
