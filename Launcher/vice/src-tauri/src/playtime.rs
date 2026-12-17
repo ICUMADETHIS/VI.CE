@@ -7,7 +7,7 @@ const CHECKPOINT_MS: u64 = 30_000;
 const MAX_SAFE_MS: u64 = (1 << 53) - 1;
 
 fn file(base: &Path) -> PathBuf {
-    base.join("data/playtime.json")
+    crate::profile::root(base).join("data/playtime.json")
 }
 
 pub fn read(base: &Path) -> Result<u64> {

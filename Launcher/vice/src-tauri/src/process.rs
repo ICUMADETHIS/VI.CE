@@ -1328,6 +1328,7 @@ struct SessionStats {
     fg_samples: u32,
     fg_double: u32,
     fg_requested: bool,
+    fg_unavailable: bool,
     prepared: Option<u32>,
     startup_secs: Option<u64>,
 }
@@ -1349,6 +1350,9 @@ impl SessionStats {
     }
 
     fn observe(&mut self, text: &str) {
+        if self.fg_requested && text.contains("frame generation by DLSS not there") {
+            self.fg_unavailable = true;
+        }
         if text.starts_with("settings ") && let Some(change) = light_change(text) {
             if self.light_segments.len() >= 12 { self.light_segments.pop_front(); }
             self.light_segments.push_back(LightSegment { change, ..Default::default() });
@@ -1496,6 +1500,8 @@ impl SessionStats {
         }
         if self.fg_samples > 0 {
             result.push_str(&format!("\nDLSS FG · 2× or higher in {}/{} samples", self.fg_double, self.fg_samples));
+        } else if self.fg_unavailable {
+            result.push_str("\nDLSS FG unavailable · check Streamline and MFG-Unlocker");
         } else if self.fg_requested {
             result.push_str("\nDLSS FG requested · no samples yet");
         }
@@ -2205,8 +2211,20 @@ impl Runner {
         let error_send = send.clone();
         thread::spawn(move || read_lines(stdout, "stdout", send));
         thread::spawn(move || read_lines(stderr, "stderr", error_send));
+        // Normal play reads the INI. Only explicit profiles override it via env.
+        let env_value = |name: &str| command.get_envs()
+            .find(|(key, _)| *key == name).and_then(|(_, value)| value);
+        let fg_requested = if let Some(mult) = env_value("LARP_FRAME_GENERATION") {
+            matches!(mult.to_str(), Some("2" | "2x" | "3" | "3x" | "4" | "4x"))
+                && env_value("LARP_FRAME_GENERATOR").is_some_and(|v| v == "dlss")
+        } else {
+            env_value("LARP_DATA_DIR")
+                .and_then(|path| crate::settings::load(Path::new(path)).ok())
+                .is_some_and(|s| s.get("frame_generator").is_some_and(|v| v == "dlss")
+                    && matches!(s.get("frame_generation").map(String::as_str), Some("2x" | "3x" | "4x")))
+        };
         let mut stats = SessionStats {
-            fg_requested: command.get_envs().any(|(key,v)| key=="LARP_FRAME_GENERATION" && v==Some(std::ffi::OsStr::new("2"))),
+            fg_requested,
             ..SessionStats::default()
         };
         let mut unknown_prepare = false;

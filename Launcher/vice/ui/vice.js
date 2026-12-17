@@ -457,7 +457,7 @@ function render(message){
   else if(values.upscaler && values.upscaler!=='off')parts.push(text(values.upscaler)+' '+text(mode==='quality'||trial==='quality'?'quality':values.upscaler_mode||'default'))
   if(fg)parts.push('2× Frame Gen')
   else if(mode!=='normal')parts.push('Frame Gen off')
-  else if(values.frame_generation && values.frame_generation!=='off')parts.push(text(values.frame_generation)+' Frame Gen')
+  else if(values.frame_generation && values.frame_generation!=='off')parts.push(text(values.frame_generator||'auto')+' '+text(values.frame_generation)+' Frame Gen requested')
   if(cfg.launch.nedPacing!==false && (fg || mode==='normal' && values.frame_generation==='2x' && values.frame_generator==='dlss'))parts.push('30 base FPS ceiling')
   else if(trial==='paced')parts.push('30 FPS cap')
   else if(values.frame_rate)parts.push(values.frame_rate+' FPS cap')

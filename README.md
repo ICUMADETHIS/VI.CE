@@ -26,7 +26,13 @@ Use **Advanced** to fine-tune graphics or change the game folder under **Launche
 - **F9** toggles the performance display.
 - **F10** opens the in-game settings.
 
-Total playtime adds up across sessions, including loading and paused time. Back up the **data** folder to keep your saves and playtime when moving to another installation.
+Total playtime adds up across sessions, including loading and paused time.
+
+## Keeping your profile across releases
+
+Portable installations normally keep their own saves. To share a profile, put your version folders side by side. Create a sibling folder named `Player` with a plain text file named `VI.CE.seed` containing the folder name of the version you want to import, for example `0.1.1-test`. Close all versions before the first import.
+
+On first opening, a compatible launcher copies saves, settings, playtime, bindings and local launcher preferences into `Player/current`. It leaves the original files intact. Future compatible builds in the same parent folder use that profile automatically. Keep the whole `Player` folder when upgrading and back it up with the launcher closed. Older launchers still write to their own folders. Separate progress from those folders is never merged automatically.
 
 ## Source code
 

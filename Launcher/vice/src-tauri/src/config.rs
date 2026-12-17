@@ -336,9 +336,10 @@ impl Config {
     fn portable(mut self, base: &Path) -> Self {
         if base.join("VI.CE.portable").is_file() {
             self.paths.larp_exe = base.join("bin/ViceRuntime.exe");
-            self.paths.data_dir = base.join("data");
+            let player = crate::profile::root(base);
+            self.paths.data_dir = player.join("data");
             self.paths.cache_dir = base.join("cache");
-            self.paths.bindings = base.join("bin/bindings.ini");
+            self.paths.bindings = player.join("bin/bindings.ini");
             self.paths.shader_replace = base.join("bin/shader-replace");
             self.theme.preset = "vice".into();
         }
@@ -346,7 +347,7 @@ impl Config {
     }
 
     pub fn load(base: &Path) -> Result<Self> {
-        let path = base.join("launcher-config.json");
+        let path = crate::profile::root(base).join("launcher-config.json");
         match fs::read(&path) {
             Ok(bytes) => {
                 // serde_json rejects a UTF-8 byte order mark, which Windows editors add.
@@ -399,7 +400,7 @@ impl Config {
         self.validate()?;
         let mut bytes = serde_json::to_vec_pretty(self)?;
         bytes.push(b'\n');
-        settings::atomic_write(&base.join("launcher-config.json"), &bytes)
+        settings::atomic_write(&crate::profile::root(base).join("launcher-config.json"), &bytes)
     }
 
     pub fn validate(&self) -> Result<()> {

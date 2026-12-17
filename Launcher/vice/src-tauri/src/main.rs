@@ -9,6 +9,7 @@ mod mods;
 mod pcsetup;
 mod process;
 mod playtime;
+mod profile;
 mod runtimes;
 mod save_import;
 mod settings;
@@ -335,7 +336,7 @@ fn check_runtime_idle() -> Result<()> {
 }
 
 fn reserve_session(base: &Path) -> Reply<fs::File> {
-    let file = reply(session_lock(base))?;
+    let file = reply(session_lock(profile::root(base)))?;
     #[cfg(windows)]
     reply(check_runtime_idle())?;
     Ok(file)
@@ -633,7 +634,7 @@ fn window_error_message(error: &str, runtime_available: bool) -> String {
 }
 
 #[cfg(windows)]
-fn show_window_error(error: &tauri::Error) {
+fn show_window_error(error: &dyn std::fmt::Display) {
     use windows::Win32::UI::WindowsAndMessaging::{MB_ICONERROR, MB_OK, MessageBoxW};
     use windows::core::{HSTRING, w};
 
@@ -673,7 +674,13 @@ fn main() {
             } else {
                 app.path().app_config_dir()?
             };
-            let webview_data = base.join("webview");
+            if let Err(error) = profile::initialize(&base) {
+                let message = format!("Could not open the VI.CE player profile.\n{error:#}");
+                #[cfg(windows)]
+                show_window_error(&message);
+                return Err(message.into());
+            }
+            let webview_data = profile::root(&base).join("webview");
             fs::create_dir_all(&webview_data)?;
             app.manage(Launcher {
                 base,
