@@ -6,6 +6,10 @@ Build the launcher in Launcher/vice/src-tauri with `cargo build --release --lock
 
 From the repository root, run `python Launcher/vice/package_release.py OUTPUT Renderer --runtime DONOR --license RESHADE_NOTICE` with a new output path and a local runtime donor. The donor provides SDL3, the DirectX runtime, ReShade and notices. Shader binaries come from Renderer/target/shader-replace. Run archive mode only from a committed checkout in the monorepo. Optional vendor runtimes, user configuration, saves and game files are excluded.
 
+## Updating the local test install
+
+After any shader change, update the pinned hashes for the changed outputs and rebuild the launcher. It embeds the full manifest in the executable. Stage the rebuilt VI.CE.exe together with both runtime copies and the matching shader pack. Close the launcher before replacing files. Keep the install's settings, data and caches in place.
+
 ## Optional profile-guided build
 
 Use `./Build-Renderer.ps1 -Mode Instrument` to build a separate instrumented runtime under Renderer/target/instrumented. The script never starts the game. Use a separate local copy with this runtime in both bin and Colour for manual profile collection. Merge representative profiles from Renderer/target/pgo with llvm-profdata from the matching Rust LLVM tools. Run `./Build-Renderer.ps1 -Mode Optimise -Profile ABSOLUTE_PATH_TO_PROFDATA` and restage both runtime copies. Use a profile from this exact source revision.

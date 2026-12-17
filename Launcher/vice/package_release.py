@@ -10,12 +10,18 @@ HERE = Path(__file__).resolve().parent
 
 
 def build(dest, installed, renderer, license_path):
+    launcher = HERE / 'src-tauri/target/release/vice-launcher.exe'
+    manifest = (HERE / 'src-tauri/shaders-077.sha256').read_bytes()
+    # main.rs embeds the entire manifest with include_str!. A stale executable
+    # will reject even a correctly packaged shader pack on the first launch.
+    if not manifest.strip() or manifest not in launcher.read_bytes():
+        raise ValueError("Rebuild vice-launcher with the current shader manifest before packaging.")
     dest.mkdir(parents=True, exist_ok=False)
     def put(src, name):
         out = dest / name
         out.parent.mkdir(parents=True, exist_ok=True)
         shutil.copyfile(src, out)
-    put(HERE/'src-tauri/target/release/vice-launcher.exe', 'VI.CE.exe')
+    put(launcher, 'VI.CE.exe')
     (dest/'VI.CE.portable').write_text('0.1.1\n')
     put(HERE/'RELEASE.md', 'Readme.md')
     put(HERE/'BUILD.md', 'Notices/Build.md')
@@ -37,7 +43,7 @@ def build(dest, installed, renderer, license_path):
         for path in (HERE/'effects').glob(pattern):
             put(path, Path('Colour')/path.relative_to(HERE/'effects'))
     put(HERE/'release-bindings.ini','bin/bindings.ini')
-    for line in (HERE/'src-tauri/shaders-077.sha256').read_text().splitlines():
+    for line in manifest.decode('utf-8').splitlines():
         expected,name=line.split('  ',1)
         src=renderer/'target/shader-replace'/name
         if hashlib.sha256(src.read_bytes()).hexdigest()!=expected:
