@@ -2178,7 +2178,7 @@ impl Runner {
             .duration_since(UNIX_EPOCH)
             .unwrap_or_default()
             .as_secs();
-        let mut child = command.spawn().context("Starting vodka.exe")?;
+        let mut child = command.spawn().context("Starting VI.CE runtime")?;
         let session_start = Instant::now();
         let pid = child.id();
         let stdout = child.stdout.take().unwrap();

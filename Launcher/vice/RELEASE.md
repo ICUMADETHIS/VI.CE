@@ -4,7 +4,7 @@
 
 ## 0.1.2 patch notes
 
-VI.CE now incorporates the VODKA 0.9.0 renderer.
+This update includes major rendering, streaming and frame timing improvements.
 
 ### New
 

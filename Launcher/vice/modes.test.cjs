@@ -12,6 +12,8 @@ function $(id){
 const cfg=Object.freeze({paths:{gameDir:'test'},launch:Object.freeze({resolution:'1920x1080',useMfgUnlocker:true})})
 const values={upscaler:'dlss',upscaler_mode:'ultra quality',frame_generation:'2x',frame_rate:'60'}
 const ctx={$,cfg,values,syncBackgroundAnimation(){},document:{body:{classList:{toggle(){}}}},ready:true,active:'',look:'Vision',text:String}
+const displayFormatter=script.slice(script.indexOf('function launcherDisplayText('),script.indexOf('function warn('))
+vm.runInNewContext(displayFormatter,ctx)
 vm.runInNewContext(script.slice(script.indexOf('function render('),script.indexOf('async function start(kind)')),ctx)
 assert.deepEqual(modes,['warm','visionBalancedFg','visionBalanced','visionFlow','vision','visionFg','vision720Fg','vision720','predict','predictLook','warmNoReflex','explore','stable','quality','pacing','frames','clean','normal','savedRtOff'])
 for(const mode of modes){
@@ -140,6 +142,7 @@ function historyTest(){
   let saved='invalid'
   const scope={localStorage:{getItem:()=>saved,setItem:(_,s)=>{saved=s}},
     document:{createElement:tag=>({tag,children:[],append(child){this.children.push(child)}})}}
+  vm.runInNewContext(displayFormatter,scope)
   vm.runInNewContext(fs.readFileSync('ui/sessions.js','utf8'),scope)
   assert.equal(scope.recentSessions().length,0)
   for(let i=0;i<15;i++){
@@ -189,6 +192,8 @@ console.log('Saved DLSS pacing passed.')
   const config=JSON.parse(fs.readFileSync('src-tauri/tauri.conf.json','utf8'))
   const version=html.match(/class="bulletin"[^>]*data-release="([^"]+)"/)[1]
   assert.equal(version,config.version)
+  assert.doesNotMatch(html,/vodka/i)
+  assert.equal(ctx.launcherDisplayText('VODKA: error in vodka.exe'), 'VI.CE: error in ViceRuntime.exe')
   const saved=new Map([['seenPatchNotes','0.1.1']])
   const seen=new Set()
   const notes={scrollTop:240}

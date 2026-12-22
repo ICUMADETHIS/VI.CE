@@ -46,9 +46,17 @@ const text = value => ({
   default:'Auto',dlss:'DLSS',fsr:'FSR',xess:'XeSS','series-s':'Series S','series-x':'Series X',
   '2x':'2×','3x':'3×','4x':'4×',on:'On',off:'Off'
 }[value] || String(value).replace(/(\d)x(\d)/,'$1 × $2').replace(/\b[a-z]/g,s=>s.toUpperCase()))
+// Keep external diagnostics intact in the logs and apply launcher branding to displayed text.
+function launcherDisplayText(value){
+  return String(value)
+    .replace(/vodka-launcher\.exe/gi,'VI.CE.exe')
+    .replace(/vodka-win64\.zip/gi,'renderer package')
+    .replace(/vodka\.exe/gi,'ViceRuntime.exe')
+    .replace(/vodka/gi,'VI.CE')
+}
 function warn(error, title='Something went wrong') {
-  $('errorTitle').textContent=title
-  $('problem').textContent=String(error)
+  $('errorTitle').textContent=launcherDisplayText(title)
+  $('problem').textContent=launcherDisplayText(error)
   if (!$('warning').open) $('warning').showModal()
 }
 $('min').onclick=()=>win.minimize()
@@ -182,7 +190,7 @@ function row(page,key,label,choices,launch=false,help='') {
   for(const v of list) select.add(new Option(text(v),v))
   const control=document.createElement('div')
   const title=document.createElement('span')
-  title.textContent=label
+  title.textContent=launcherDisplayText(label)
   el.append(title,control)
   control.append(select)
   if(list.length<=3 && list.every(v=>text(v).length<=10)){
@@ -191,18 +199,18 @@ function row(page,key,label,choices,launch=false,help='') {
     for(const option of select.options){
       const button=document.createElement('button')
       button.type='button'
-      button.setAttribute('aria-label',label+' '+option.text)
-      button.textContent=option.text
+      button.setAttribute('aria-label',launcherDisplayText(label+' '+option.text))
+      button.textContent=launcherDisplayText(option.text)
       button.onclick=e=>{e.preventDefault();select.value=option.value;dirty()}
       control.append(button)
     }
   }
   select.onchange=dirty
-  select.setAttribute('aria-label',label)
+  select.setAttribute('aria-label',launcherDisplayText(label))
   const description=help||defs[key]?.description
   if(description){
     const detail=document.createElement('small')
-    detail.textContent=description
+    detail.textContent=launcherDisplayText(description)
     title.append(detail)
   }
   if(defs[key]?.advanced){el.classList.add('experimental');el.title='Experimental game setting'}
@@ -427,7 +435,7 @@ function render(message){
   const action=$('play').querySelector('span')
   action.hidden=!busy
   action.textContent=active==='play'?'In game':'Cancel'
-  $('status').textContent=message||(active==='play'?'Launching game':active==='shaders'?'Preparing shaders':ready?'Ready to play':'Check game files')
+  $('status').textContent=message?launcherDisplayText(message):(active==='play'?'Launching game':active==='shaders'?'Preparing shaders':ready?'Ready to play':'Check game files')
   $('status').style.setProperty('--light',busy?'#ffb368':ready?'#69f6bf':'#ff759f')
   if(!values)return
   const quality=$('recover').querySelector('[value="quality"]')
@@ -588,7 +596,7 @@ async function locateGame(first){
     if(!folder)return
     await invoke('choose_game',{folder})
     cfg.paths.gameDir=folder
-    $('pathLabel').textContent=folder
+    $('pathLabel').textContent=launcherDisplayText(folder)
     if(first){
       ready=true
       $('install').close()
@@ -596,7 +604,7 @@ async function locateGame(first){
       await openSettings('simple')
     }
   }catch(e){
-    if(first)$('locationError').textContent=String(e)
+    if(first)$('locationError').textContent=launcherDisplayText(e)
     else warn(e,'Game location')
   }finally{action.disabled=false}
 }
@@ -628,13 +636,14 @@ async function boot(){
         const light=isUltra(recoveryMode())?$('sky').value:null
         saveSession(s.report,label,[detail?.selectedOptions[0]?.textContent,light,effectSummary(values)].filter(Boolean).join(' · '),s.failed)
       }
-      if($('session').textContent!==(s.performance||''))$('session').textContent=s.performance||''
+      const performance=launcherDisplayText(s.performance||'')
+      if($('session').textContent!==performance)$('session').textContent=performance
       if($('session').hidden!==!s.performance)$('session').hidden=!s.performance
     }
     const progress=document.querySelector('progress')
     progress.hidden=!(active&&s.total)
     if(s.total){progress.max=s.total;progress.value=s.done||0}
-    if(active==='play' && $('status').textContent===s.message)return
+    if(active==='play' && $('status').textContent===launcherDisplayText(s.message||''))return
     if(!s.active||s.kind!=='shaders'||!s.total)render(s.active?s.message:'')
     else if($('status').textContent!=='Preparing shaders')render('Preparing shaders')
     if(!s.active){
@@ -643,7 +652,7 @@ async function boot(){
       else if(s.kind==='shaders'&&!s.cancelled)render('Shaders prepared')
     }
   })
-  $('pathLabel').textContent=cfg.paths.gameDir
+  $('pathLabel').textContent=launcherDisplayText(cfg.paths.gameDir)
   ready=!info.needsGame
   render()
   if(info.needsGame)$('install').showModal()

@@ -25,7 +25,7 @@ function showSessions(container){
   container.replaceChildren()
   const add=(parent,tag,text)=>{
     const node=document.createElement(tag)
-    node.textContent=text
+    node.textContent=launcherDisplayText(text)
     parent.append(node)
     return node
   }
