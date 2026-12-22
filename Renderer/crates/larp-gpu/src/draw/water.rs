@@ -5,7 +5,6 @@
 
 use super::*;
 
-const RESOLVE: &str = "9a33a94e28209a2f";
 const RECORD_DISTANCE: u64 = 64;
 
 type Extent = (u64, u32);
@@ -13,7 +12,6 @@ type Extent = (u64, u32);
 pub(super) struct FullRecord {
     pub address: u64,
     pub needs_split: bool,
-    pub max_groups: u64,
 }
 
 // The +0 record counts four 8x8 groups per active 16x16 tile. We know
@@ -76,10 +74,10 @@ impl State {
         records: &crate::indirect::Records,
         span: (u64, u64),
     ) -> Option<FullRecord> {
-        let stage = pipeline.stages.first()?;
-        if !stage.shader.hash.eq_ignore_ascii_case(RESOLVE) {
+        if !pipeline.indirect.water_resolve {
             return None;
         }
+        let stage = pipeline.stages.first()?;
         let &Root::Table(table) = self.roots_ref(true).get(1)? else {
             return None;
         };
@@ -149,11 +147,7 @@ impl State {
                 "water reflections: temporal resolve"
             );
         }
-        record.map(|address| FullRecord {
-            address,
-            needs_split: needs_split(written),
-            max_groups: written.0.div_ceil(16).saturating_mul(u64::from(written.1.div_ceil(16))).saturating_mul(4),
-        })
+        record.map(|address| FullRecord { address, needs_split: needs_split(written) })
     }
 }
 

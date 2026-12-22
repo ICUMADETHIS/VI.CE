@@ -1,10 +1,10 @@
-# VI.CE 0.1.1
+# VI.CE 0.1.2
 
 **No game files are bundled with this launcher.** You need your own installed copy of the game.
 
 ## Test build
 
-The first run can rebuild shaders and pipelines. Allow that work to finish. Read priority is off by default. Full reflections require a restart and increase GPU load. Leave neural textures off with the standard runtime.
+The renderer now incorporates VODKA 0.9.0. The first run can rebuild shaders and pipelines. Allow that work to finish. Read priority is off by default. Full-detail reflections require a restart and increase GPU load. This test candidate uses the standard upstream texture path.
 
 ## Getting started
 

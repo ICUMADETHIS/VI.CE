@@ -5,7 +5,7 @@
 //!
 //! Three kinds of rule, each with the key available where it is consulted:
 //!
-//! - Replaced code ([`CODE`], [`SUN_TILE_PACK`], [`WATER_TAPS`]): a stretch of the program's GFX10 code is
+//! - Replaced code ([`CODE`], [`SUN_TILE_PACK`], [`WATER_TAPS`], [`WIDE_TILES`]): a stretch of the program's GFX10 code is
 //!   swapped for other GFX10 code before decoding (a program may have several such stretches),
 //!   on a host of 32-lane waves or on every host as the rule says ([`replace_code`],
 //!   consulted from [`crate::native::NativeProgram::patched_code`], which every translation
@@ -57,7 +57,7 @@ pub(crate) const CODE: &[Code] = include!("by_hash/code.rs");
 /// of the program in [`CODE`]: see the comment of the first.
 const DEFRAG_SCAN: &[u32] = include!("by_hash/defrag_scan.rs");
 
-// Adapted from @frizzynero (nerofrizzy/Whiskey v0.1.1), sun tiles in 2f03a2df10503cef.
+// Adapted from @frizzynero (nerofrizzy/Whiskey v0.1.1, GPL-3.0), sun tiles in 2f03a2df10503cef.
 // s20 holds the OR reduction read at 0xbe8. Keep its low nibble before the load at
 // 0x1334 replaces s20. Nothing else uses s9 before the pack. s8 comes from s21 & 15
 // or 2 via readfirstlane, so shifting and adding cannot carry between fields.
@@ -82,14 +82,14 @@ const SUN_TILE_PACK: &[Code] = &[
     },
 ];
 
-// Only the matching program's feed_code digest depends on this experiment.
+// Only the matching program's feed_code digest depends on this switch.
 fn sun_tile_pack() -> bool {
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     *ON.get_or_init(|| sun_tile_requested(std::env::var("LARP_SUN_TILE_PACK").ok().as_deref()))
 }
 
 fn sun_tile_requested(value: Option<&str>) -> bool {
-    value == Some("1")
+    value != Some("0")
 }
 
 // Private A/B for CS_TemporalResolve2_Water, adapted from PoolBoyVI's VODKA #1285.
@@ -132,6 +132,33 @@ fn water_tap_rules(
         .filter(move |r| r.len == len && r.fnv == fnv && enabled())
 }
 
+// Ported from @challi1337's #3916, adapted from fablinoo/kelvaroq (GPL-3.0-or-later).
+// Lighting tiles are 16 pixels wide. An eight-bit column wraps at pixel 4096,
+// leaving the right edge unlit at 5120x2160. Both the native programs and
+// the replacements share the same buffer, so the nine-bit format must apply
+// unconditionally on every host. See crate::wide_tiles for the layout.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum TileRole {
+    Writer,
+    Reader,
+}
+
+pub(crate) struct WideTile {
+    /// Used by the table audit. Translation applies both roles together.
+    #[cfg_attr(not(test), allow(dead_code))]
+    pub role: TileRole,
+    pub code: Code,
+}
+
+const WIDE_TILES: &[WideTile] = include!("by_hash/wide_tiles.rs");
+
+fn wide_tile_rules(len: usize, fnv: u64) -> impl Iterator<Item = &'static Code> {
+    WIDE_TILES
+        .iter()
+        .map(|t| &t.code)
+        .filter(move |r| r.len == len && r.fnv == fnv)
+}
+
 const S_NOP: u32 = 0xBF80_0000;
 
 /// The rules for a program's GFX10 code as stored, on this host, in the table's
@@ -143,6 +170,7 @@ pub(super) fn code_rules(code: &[u8]) -> impl Iterator<Item = &'static Code> {
 fn code_rules_for(len: usize, fnv: u64) -> impl Iterator<Item = &'static Code> {
     code_rules_with(len, fnv, sun_tile_pack)
         .chain(water_tap_rules(len, fnv, water_taps_enabled))
+        .chain(wide_tile_rules(len, fnv))
 }
 
 fn code_rules_with(
@@ -560,52 +588,10 @@ pub(crate) fn opt_profile_of(h: u64) -> OptProfile {
     if let Some(prof) = env.wildcard {
         return prof;
     }
-    static HOT: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    let hot = *HOT.get_or_init(|| parse_hot_profiles(std::env::var("VODKA_HOT_PROFILES_V75").ok().as_deref()));
-    builtin_profile(h, hot)
-}
-
-fn parse_hot_profiles(value: Option<&str>) -> bool {
-    value == Some("1")
-}
-
-// Experimental 4K DLSS Quality profiles. Explicit user overrides still win.
-// Tag 12 in rules_for fingerprints the resolved profile for each program.
-fn builtin_profile(h: u64, hot: bool) -> OptProfile {
-    if hot {
-        match h {
-            0x5cf00dc39042edaf | 0x2dc364df5d3278b8 => return OptProfile::BalancedSinkRemat,
-            0x34fb51b8a0312e82 => return OptProfile::BalancedRemat,
-            0x48e74d16cbfa45e3 => return OptProfile::BalancedSinkRematWide,
-            0x6318f669e4f17d65 => return OptProfile::RematOnly,
-            _ => {}
-        }
-    }
     PROFILES
         .iter()
         .find(|e| e.0 == h)
         .map_or(OptProfile::Auto, |e| e.1)
-}
-
-#[test]
-fn hot_profiles_v75_are_opt_in_and_scoped() {
-    use OptProfile::*;
-    for value in [None, Some(""), Some("0"), Some("true"), Some("2")] {
-        assert!(!parse_hot_profiles(value));
-    }
-    assert!(parse_hot_profiles(Some("1")));
-    for (hash, normal, hot) in [
-        (0x5cf00dc39042edaf, BalancedRemat, BalancedSinkRemat),
-        (0x2dc364df5d3278b8, Auto, BalancedSinkRemat),
-        (0x34fb51b8a0312e82, Auto, BalancedRemat),
-        (0x48e74d16cbfa45e3, BalancedRematWide, BalancedSinkRematWide),
-        (0x6318f669e4f17d65, Standard, RematOnly),
-        (0x922e1d0ee1e19a85, NoHoist, NoHoist),
-        (0, Auto, Auto),
-    ] {
-        assert_eq!(builtin_profile(hash, false), normal);
-        assert_eq!(builtin_profile(hash, true), hot);
-    }
 }
 
 /// The resolved optimization profile of the program currently being emitted on this thread.
@@ -703,13 +689,36 @@ const EXCHANGED_ADDS: &[u64] = include!("by_hash/exchanged_adds.rs");
 /// start but not its end. What the program reads past its view: with the entries.
 const BOUNDED_SCALAR_READS: &[u64] = include!("by_hash/bounded_scalar_reads.rs");
 
-/// `Rule::WaveWide` compute programs whose cross-lane operations inside the byte-offset range
-/// `[from, to)` are wave-local early-outs or wave-uniform scalar spills rather than 64-lane
-/// tile reductions: on a Wave32 host (`exchange.is_some()`), masks, mask-SCC tests, lane
-/// reads/writes, and `v_readfirstlane_b32` inside `[from, to)` run per host wave with no
-/// cross-wave LDS barriers and no outer branch widening, while everything outside `[from, to)`
-/// (e.g. the tile reduction and first-lane atomic epilogue) keeps exact 64-lane `WaveWide`.
+/// Programs whose samples of the console's 2D array dimension read a cube array: the code works
+/// out a face (`v_cubeid`) and adds 8 times the slice, and the title binds a cube array view
+/// (`lower`, `array_kind`). As a 2D array such a read gets nothing: the host gives a program
+/// an empty view where the bound one has another shape. What each reads: with the entries.
+const CUBE_ARRAYS: &[(u64, usize)] = include!("by_hash/cube_arrays.rs");
+
 const LOCAL_WAVE_BODY: &[(u64, usize, usize)] = include!("by_hash/local_wave_body.rs");
+const ROUNDED_POINT_SAMPLES: &[u64] = include!("by_hash/rounded_point_samples.rs");
+// Controls the native fallback only. The shipped replacement has its own compiled identity.
+const SUBMERGED_VOLUME_COLUMNS: u64 = 0x926c_46ba_b3b8_6bd6;
+
+fn cube_arrays_on() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var("LARP_CUBE_ARRAYS").ok().as_deref().map(str::trim) != Some("0"))
+}
+
+fn local_wave_body_on() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var("LARP_LOCAL_WAVE_BODY").ok().as_deref().map(str::trim) != Some("0"))
+}
+
+fn rounded_point_samples_on() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var("LARP_ROUNDED_POINT_SAMPLES").ok().as_deref().map(str::trim) != Some("0"))
+}
+
+fn submerged_volume_columns_on() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var("LARP_SUBMERGED_VOLUME_COLUMNS").ok().as_deref().map(str::trim) != Some("0"))
+}
 
 /// The lowering details switched on for one program. The default switches nothing on.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -732,8 +741,12 @@ pub(super) struct Lowering {
     pub exchanged_adds: bool,
     /// [`BOUNDED_SCALAR_READS`].
     pub bounded_scalar_reads: bool,
-    /// [`LOCAL_WAVE_BODY`]: byte-offset range `[from, to)` kept wave-local on Wave32 hosts.
+    /// [`CUBE_ARRAYS`].
+    pub cube_array_sample: Option<usize>,
+    /// Byte range `[from, to)` where half-wave operations are sufficient.
     pub local_wave_body: Option<(usize, usize)>,
+    pub rounded_points: bool,
+    pub submerged_volume_columns: bool,
     /// Table view containing a scalar unsigned UAV: user-data index and table dword.
     pub uint_buffer: Option<(u8, u32)>,
 }
@@ -754,7 +767,13 @@ fn lowering_of(h: u64) -> Lowering {
         ordered_views: ORDERED_VIEWS.contains(&h),
         exchanged_adds: EXCHANGED_ADDS.contains(&h),
         bounded_scalar_reads: BOUNDED_SCALAR_READS.contains(&h),
-        local_wave_body: LOCAL_WAVE_BODY.iter().find(|e| e.0 == h).map(|e| (e.1, e.2)),
+        cube_array_sample: CUBE_ARRAYS.iter().find(|e| e.0 == h && cube_arrays_on()).map(|e| e.1),
+        local_wave_body: LOCAL_WAVE_BODY
+            .iter()
+            .find(|e| e.0 == h && super::host_uses_wave32() && local_wave_body_on())
+            .map(|e| (e.1, e.2)),
+        rounded_points: ROUNDED_POINT_SAMPLES.contains(&h) && rounded_point_samples_on(),
+        submerged_volume_columns: h == SUBMERGED_VOLUME_COLUMNS && submerged_volume_columns_on(),
         uint_buffer: classifier_flags(h, classifier_uint()),
     }
 }
@@ -768,40 +787,6 @@ pub fn classifier_uint() -> bool {
         super::lighting_override(std::env::var("LARP_CLASSIFIER_UINT").ok().as_deref())
     });
     asked.unwrap_or_else(super::host_is_amd)
-}
-
-#[cfg(test)]
-thread_local! {
-    static TEST_GLOBAL_WAVE64_OPT: std::cell::Cell<Option<bool>> = const { std::cell::Cell::new(None) };
-}
-
-/// `VODKA_GLOBAL_WAVE64_OPT=1`: promotes the verified safe Wave64-on-Wave32 barrier-elision
-/// passes (`alike`, `made`, `BATCHED_LANE_READS` with 32 KiB LDS budget guard, and atomic-only
-/// LDS phase barrier elision in `lds_left_out`) from per-hash whitelists to all Wave64 compute
-/// shaders. Default off; included in `crate::SWITCHES` so the shader cache keys on it.
-pub fn global_wave64_opt() -> bool {
-    #[cfg(test)]
-    if let Some(v) = TEST_GLOBAL_WAVE64_OPT.get() {
-        return v;
-    }
-    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *ON.get_or_init(|| {
-        std::env::var("VODKA_GLOBAL_WAVE64_OPT")
-            .ok()
-            .is_some_and(|v| matches!(v.trim(), "1" | "true" | "TRUE" | "on" | "ON"))
-    })
-}
-
-#[cfg(test)]
-pub(crate) fn with_global_wave64_opt<R>(on: bool, f: impl FnOnce() -> R) -> R {
-    struct Restore(Option<bool>);
-    impl Drop for Restore {
-        fn drop(&mut self) {
-            TEST_GLOBAL_WAVE64_OPT.set(self.0);
-        }
-    }
-    let _restore = Restore(TEST_GLOBAL_WAVE64_OPT.replace(Some(on)));
-    f()
 }
 
 fn classifier_flags(hash: u64, enabled: bool) -> Option<(u8, u32)> {
@@ -843,7 +828,10 @@ thread_local! {
             ordered_views: false,
             exchanged_adds: false,
             bounded_scalar_reads: false,
+            cube_array_sample: None,
             local_wave_body: None,
+            rounded_points: false,
+            submerged_volume_columns: false,
             uint_buffer: None,
         }) };
 }
@@ -923,6 +911,10 @@ pub(super) fn rule(c: &Container) -> Option<Rule> {
 }
 
 fn rule_of(h: u64) -> Option<Rule> {
+    // The native volume fallback exchanges both halves of the 8x8 group on Wave32.
+    if h == SUBMERGED_VOLUME_COLUMNS && super::host_uses_wave32() && submerged_volume_columns_on() {
+        return Some(Rule::WaveWideMade);
+    }
     if matches!(h, 0x922e1d0ee1e19a85 | 0xbe6ce5d849d51127 | 0x2620_6188_6907_2a85)
         && !crate::paired_shadows()
     {
@@ -1037,7 +1029,8 @@ pub fn rules_for(container: &[u8]) -> [u8; 32] {
     if l != Lowering::default() {
         let Lowering {
             alike, halves, batch, counted, chosen_samplers, own_barriers, ordered_views, exchanged_adds,
-            bounded_scalar_reads, local_wave_body, uint_buffer,
+            bounded_scalar_reads, cube_array_sample, local_wave_body, rounded_points,
+            submerged_volume_columns, uint_buffer,
         } = l;
         f.u64(4);
         for on in [alike, halves, batch, counted, chosen_samplers] {
@@ -1062,10 +1055,20 @@ pub fn rules_for(container: &[u8]) -> [u8; 32] {
         if bounded_scalar_reads {
             f.u64(9);
         }
+        if let Some(offset) = cube_array_sample {
+            f.u64(13);
+            f.usize(offset);
+        }
         if let Some((from, to)) = local_wave_body {
-            f.u64(11);
+            f.u64(14);
             f.usize(from);
             f.usize(to);
+        }
+        if rounded_points {
+            f.u64(15);
+        }
+        if submerged_volume_columns {
+            f.u64(16);
         }
         any = true;
     }
@@ -1282,8 +1285,42 @@ mod loops_open_tests {
     }
 
     #[test]
+    fn cube_array_programs_reach_the_lowering() {
+        assert_eq!(CUBE_ARRAYS.len(), 6);
+        for &(h, offset) in CUBE_ARRAYS {
+            assert_eq!(lowering_of(h).cube_array_sample, cube_arrays_on().then_some(offset));
+        }
+        assert_eq!(lowering_of(0).cube_array_sample, None);
+    }
+
+    #[test]
+    fn volume_and_atlas_rules_are_hash_specific() {
+        let atlas = 0x52a8_6f2c_41d1_882b;
+        assert_eq!(lowering_of(atlas).rounded_points, rounded_point_samples_on());
+        assert!(!lowering_of(atlas ^ 1).rounded_points);
+        assert_eq!(lowering_of(SUBMERGED_VOLUME_COLUMNS).submerged_volume_columns, submerged_volume_columns_on());
+        assert!(!lowering_of(SUBMERGED_VOLUME_COLUMNS ^ 1).submerged_volume_columns);
+    }
+
+    #[test]
+    fn shadow_bodies_only_apply_on_wave32() {
+        assert_eq!(LOCAL_WAVE_BODY.len(), 3);
+        for &(h, from, to) in LOCAL_WAVE_BODY {
+            assert_eq!(rule_of(h), Some(Rule::WaveWide));
+            super::super::lower::with_forced_wave32(|| {
+                assert_eq!(lowering_of(h).local_wave_body, local_wave_body_on().then_some((from, to)));
+            });
+            super::super::lower::with_lane_pairs(|| assert_eq!(lowering_of(h).local_wave_body, None));
+        }
+        assert_eq!(lowering_of(0).local_wave_body, None);
+    }
+
+    #[test]
     fn tables_name_each_program_once() {
-        let tables: [(&str, Vec<u64>); 16] = [
+        let tables: [(&str, Vec<u64>); 18] = [
+            ("CUBE_ARRAYS", CUBE_ARRAYS.iter().map(|e| e.0).collect()),
+            ("LOCAL_WAVE_BODY", LOCAL_WAVE_BODY.iter().map(|e| e.0).collect()),
+            ("ROUNDED_POINT_SAMPLES", ROUNDED_POINT_SAMPLES.to_vec()),
             ("TABLE", TABLE.iter().map(|e| e.0).collect()),
             ("WHOLE", WHOLE.iter().map(|e| e.0).collect()),
             ("PROFILES", PROFILES.iter().map(|e| e.0).collect()),
@@ -1297,7 +1334,6 @@ mod loops_open_tests {
             ("ORDERED_VIEWS", ORDERED_VIEWS.to_vec()),
             ("EXCHANGED_ADDS", EXCHANGED_ADDS.to_vec()),
             ("BOUNDED_SCALAR_READS", BOUNDED_SCALAR_READS.to_vec()),
-            ("LOCAL_WAVE_BODY", LOCAL_WAVE_BODY.iter().map(|e| e.0).collect()),
             ("STRIPPED_GONE", STRIPPED_GONE.to_vec()),
             ("LOOPS_OPEN", LOOPS_OPEN.to_vec()),
         ];
@@ -1321,25 +1357,6 @@ mod loops_open_tests {
         }
         assert!(!lowering_of(0xfd67_a8f1_ed9d_bd53).bounded_scalar_reads);
         assert_eq!(BOUNDED_SCALAR_READS.len(), 2);
-    }
-
-    /// The three `CS_GenerateShadowMasks*` `WaveWide` programs keep their shadow-sampling body
-    /// wave-local on Wave32 while preserving full 64-lane `WaveWide` epilogues.
-    #[test]
-    fn local_wave_body_names_the_three_shadow_mask_programs_only() {
-        let expected = [
-            (0x0a5ecfee6b79e13b, 0x10b0, 0x7048),
-            (0xbc76_c37f_9fa3_672b, 0x1080, 0x7018),
-            (0x12b0_005a_30bc_18a9, 0x1250, 0x6fb8),
-        ];
-        assert_eq!(LOCAL_WAVE_BODY.len(), expected.len());
-        for (h, from, to) in expected {
-            assert!(from < to && from % 4 == 0 && to % 4 == 0, "{h:016x}");
-            assert_eq!(rule_of(h), Some(Rule::WaveWide), "{h:016x}");
-            let on = Lowering { local_wave_body: Some((from, to)), ..Lowering::default() };
-            assert_eq!(lowering_of(h), on, "{h:016x}");
-        }
-        assert_eq!(lowering_of(0x0a5ecfee6b79e13c).local_wave_body, None);
     }
 }
 
@@ -1391,24 +1408,66 @@ mod tiled_shadow_tests {
 }
 
 #[cfg(test)]
-mod global_wave64_opt_tests {
-    use super::{global_wave64_opt, lowering_of, with_global_wave64_opt};
+mod wide_tiles_audit {
+    use super::*;
+
+    // Two readers extract coordinates and flags in separate stretches.
+    // Compare byte ranges by stored code key, including siblings in this table.
+    #[test]
+    fn the_wide_tiles_table_is_well_formed_and_clear_of_the_other_tables() {
+        let writers = WIDE_TILES.iter().filter(|t| t.role == TileRole::Writer).count();
+        assert_eq!((writers, WIDE_TILES.len() - writers), (2, 34));
+        let mut programs = std::collections::HashSet::new();
+        for (i, tile) in WIDE_TILES.iter().enumerate() {
+            let c = &tile.code;
+            programs.insert((c.len, c.fnv));
+            assert!(c.every_host);
+            assert!(c.from < c.to && c.to <= c.len);
+            assert_eq!(c.from % 4, 0);
+            assert_eq!(c.to - c.from, std::mem::size_of_val(c.words));
+
+            // Lowering uses container IDs, not the FNV of the stored code.
+            // These sample offsets and wave bodies are disjoint even without
+            // filtering by program. Rounded point samples replace no bytes.
+            for &(_, offset) in CUBE_ARRAYS {
+                assert!(!(c.from..c.to).contains(&offset));
+            }
+            for &(_, from, to) in LOCAL_WAVE_BODY {
+                assert!(c.to <= from || to <= c.from);
+            }
+
+            for other in CODE
+                .iter()
+                .chain(SUN_TILE_PACK)
+                .chain(WATER_TAPS)
+                .chain(WIDE_TILES[..i].iter().map(|t| &t.code))
+            {
+                if (c.len, c.fnv) == (other.len, other.fnv) {
+                    assert!(
+                        c.to <= other.from || other.to <= c.from,
+                        "program {:#x}:{:#x}: {:#x}..{:#x} overlaps {:#x}..{:#x}",
+                        c.len, c.fnv, c.from, c.to, other.from, other.to
+                    );
+                }
+            }
+        }
+        assert_eq!(programs.len(), 34);
+    }
 
     #[test]
-    fn global_wave64_opt_default_off_and_cache_keyed() {
-        assert!(!global_wave64_opt());
-        assert!(crate::SWITCHES.contains(&"VODKA_GLOBAL_WAVE64_OPT"));
-        assert!(crate::SWITCHES.contains(&"VODKA_VGPR_LICM_CAP"));
-
-        with_global_wave64_opt(true, || {
-            assert!(global_wave64_opt());
-        });
-        assert!(!global_wave64_opt());
-
-        // Non-whitelisted hash stays untouched in per-hash lowering table.
-        let l = lowering_of(0x1234_5678_9abc_def0);
-        assert!(!l.alike);
-        assert!(!l.batch);
-        assert!(l.own_barriers.is_none());
+    fn both_wave_sizes_apply_and_key_every_wide_tile_site() {
+        let check = || {
+            for tile in WIDE_TILES {
+                let c = &tile.code;
+                let active = code_rules_for(c.len, c.fnv);
+                assert_eq!(active.filter(|r| r.from == c.from && r.words == c.words).count(), 1);
+                let mut key = Feed(blake3::Hasher::new());
+                assert!(feed_code(&mut key, c.len, c.fnv));
+                assert!(wide_tile_rules(c.len, c.fnv ^ 1).next().is_none());
+                assert!(wide_tile_rules(c.len + 4, c.fnv).next().is_none());
+            }
+        };
+        super::super::lower::with_forced_wave32(check);
+        super::super::lower::with_lane_pairs(check);
     }
 }

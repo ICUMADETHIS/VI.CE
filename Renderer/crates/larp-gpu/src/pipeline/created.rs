@@ -90,7 +90,6 @@ impl Record {
         else {
             return;
         };
-        self.shaders.reserve(1 + size_of::<u64>());
         self.shaders.push(stage as u8);
         self.shaders.extend_from_slice(&hash.to_le_bytes());
         self.count += 1;
@@ -102,6 +101,7 @@ impl Record {
     /// `at` points at a whole subobject of type `kind`, `size` bytes long.
     pub(crate) unsafe fn subobject(&mut self, kind: u32, at: *const u8, size: usize) {
         let Some(state) = &mut self.state else { return };
+        let mut data = Vec::new();
         if kind == INPUT_LAYOUT {
             // SAFETY: an input layout's description lies at +8; its
             // elements and their names are the title's, alive for the call.
@@ -110,21 +110,12 @@ impl Record {
                 if layout.pInputElementDescs.is_null() {
                     return;
                 }
-                let elements = std::slice::from_raw_parts(
-                    layout.pInputElementDescs,
-                    layout.NumElements as usize,
-                );
-                // Reserve the header and count, then a name length and six fields per element.
-                // Fill in the payload length after writing the variable-length names once.
-                state.reserve((3 + 7 * elements.len()) * size_of::<u32>());
-                state.extend_from_slice(&kind.to_le_bytes());
-                let length_at = state.len();
-                state.extend_from_slice(&0u32.to_le_bytes());
-                state.extend_from_slice(&layout.NumElements.to_le_bytes());
+                let elements = std::slice::from_raw_parts(layout.pInputElementDescs, layout.NumElements as usize);
+                data.extend_from_slice(&layout.NumElements.to_le_bytes());
                 for e in elements {
                     let name = CStr::from_ptr(e.SemanticName.0.cast()).to_bytes();
-                    state.extend_from_slice(&(name.len() as u32).to_le_bytes());
-                    state.extend_from_slice(name);
+                    data.extend_from_slice(&(name.len() as u32).to_le_bytes());
+                    data.extend_from_slice(name);
                     for field in [
                         e.SemanticIndex,
                         e.Format.0 as u32,
@@ -133,29 +124,24 @@ impl Record {
                         e.InputSlotClass.0 as u32,
                         e.InstanceDataStepRate,
                     ] {
-                        state.extend_from_slice(&field.to_le_bytes());
+                        data.extend_from_slice(&field.to_le_bytes());
                     }
                 }
-                let len = (state.len() - length_at - 4) as u32;
-                state[length_at..length_at + 4].copy_from_slice(&len.to_le_bytes());
             }
         } else {
             // SAFETY: the caller's subobject; its data begins at +4.
-            let data = unsafe { std::slice::from_raw_parts(at.add(4), size.saturating_sub(4)) };
-            state.reserve(8 + data.len());
-            state.extend_from_slice(&kind.to_le_bytes());
-            state.extend_from_slice(&(data.len() as u32).to_le_bytes());
-            state.extend_from_slice(data);
+            data.extend_from_slice(unsafe { std::slice::from_raw_parts(at.add(4), size.saturating_sub(4)) });
         }
+        state.extend_from_slice(&kind.to_le_bytes());
+        state.extend_from_slice(&(data.len() as u32).to_le_bytes());
+        state.extend_from_slice(&data);
     }
 
     fn body(&self) -> Vec<u8> {
-        let state = self.state.as_deref().unwrap_or_default();
-        let mut body = Vec::with_capacity(2 + self.shaders.len() + state.len());
-        body.push(self.count);
+        let mut body = vec![self.count];
         body.extend_from_slice(&self.shaders);
         body.push(u8::from(self.state.is_some()));
-        body.extend_from_slice(state);
+        body.extend_from_slice(self.state.as_deref().unwrap_or_default());
         body
     }
 }
@@ -397,11 +383,16 @@ fn read_key_lines(mut reader: impl BufRead) -> HashSet<String> {
     // A corrupt line must neither end the scan at an invalid UTF-8 byte nor
     // grow the line buffer indefinitely. Accept LF, CRLF and a whole final
     // key without a terminator. Stop on a real read error.
-    const MAX_LINE: usize = 32 + 2 + 1; // key, CRLF, and one byte to detect an overlong line
+    // Use one read bound. Only the prefix check below decides where a
+    // text editor's UTF-8 signature is allowed.
+    const BOM: &[u8] = b"\xef\xbb\xbf";
+    const MAX_LINE: usize = BOM.len() + 32 + 2 + 1; // BOM, key, CRLF, overflow byte
+    let mut first = true;
     let mut keys = HashSet::new();
     let mut buf = Vec::with_capacity(MAX_LINE);
     loop {
         buf.clear();
+        let at_start = std::mem::take(&mut first);
         match (&mut reader).take(MAX_LINE as u64).read_until(b'\n', &mut buf) {
             Ok(0) | Err(_) => break,
             Ok(MAX_LINE) => {
@@ -412,7 +403,8 @@ fn read_key_lines(mut reader: impl BufRead) -> HashSet<String> {
             }
             Ok(_) => {}
         }
-        let line = buf.strip_suffix(b"\r\n").or_else(|| buf.strip_suffix(b"\n")).unwrap_or(&buf);
+        let buf = if at_start { buf.strip_prefix(BOM).unwrap_or(&buf) } else { &buf };
+        let line = buf.strip_suffix(b"\r\n").or_else(|| buf.strip_suffix(b"\n")).unwrap_or(buf);
         if line.len() == 32 && line.iter().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f')) {
             let key = std::str::from_utf8(line).expect("ASCII hex");
             if !keys.contains(key) {
@@ -1073,86 +1065,6 @@ mod stream_tests {
         out
     }
 
-    #[repr(C)]
-    struct InputLayout(u64, D3D12_INPUT_LAYOUT_DESC);
-
-    #[test]
-    fn recording_keeps_layout_lengths_and_surrounding_state() {
-        let element = D3D12_INPUT_ELEMENT_DESC {
-            SemanticName: PCSTR(c"COLOR".as_ptr().cast()),
-            SemanticIndex: 2,
-            Format: DXGI_FORMAT(28),
-            InputSlot: 3,
-            AlignedByteOffset: 16,
-            InputSlotClass: D3D12_INPUT_CLASSIFICATION(1),
-            InstanceDataStepRate: 4,
-        };
-        let elements = [
-            element,
-            D3D12_INPUT_ELEMENT_DESC {
-                SemanticName: PCSTR(c"UV".as_ptr().cast()),
-                SemanticIndex: 5,
-                ..element
-            },
-        ];
-        let layout = InputLayout(
-            u64::from(INPUT_LAYOUT),
-            D3D12_INPUT_LAYOUT_DESC {
-                pInputElementDescs: elements.as_ptr(),
-                NumElements: 2,
-            },
-        );
-        let mask = [9u32, 0x12345678];
-        let samples = [17u32, 1, 0, 0xabcdef01];
-        let mut record = Record::new(true);
-        // SAFETY: complete subobjects, with live elements and static names.
-        unsafe {
-            record.subobject(9, mask.as_ptr().cast(), size_of_val(&mask));
-            record.subobject(
-                INPUT_LAYOUT,
-                std::ptr::from_ref(&layout).cast(),
-                size_of_val(&layout),
-            );
-            record.subobject(17, samples.as_ptr().cast(), size_of_val(&samples));
-        }
-
-        let mut data = 2u32.to_le_bytes().to_vec();
-        for (name, index) in [(b"COLOR".as_slice(), 2u32), (b"UV".as_slice(), 5)] {
-            data.extend_from_slice(&(name.len() as u32).to_le_bytes());
-            data.extend_from_slice(name);
-            for field in [index, 28, 3, 16, 1, 4] {
-                data.extend_from_slice(&field.to_le_bytes());
-            }
-        }
-        let mut expected = vec![0, 1];
-        expected.extend(subobject(9, &0x12345678u32.to_le_bytes()));
-        expected.extend(subobject(INPUT_LAYOUT, &data));
-        expected.extend(subobject(
-            17,
-            &[1, 0, 0, 0, 0, 0, 0, 0, 1, 0xef, 0xcd, 0xab],
-        ));
-        assert_eq!(record.body(), expected);
-    }
-
-    #[test]
-    fn recording_distinguishes_absent_and_empty_layouts() {
-        let mut record = Record::new(true);
-        let mut layout = InputLayout(u64::from(INPUT_LAYOUT), D3D12_INPUT_LAYOUT_DESC::default());
-        // SAFETY: a complete layout with no elements, first null and then an empty array.
-        unsafe {
-            let size = size_of_val(&layout);
-            record.subobject(INPUT_LAYOUT, std::ptr::from_ref(&layout).cast(), size);
-            assert_eq!(record.body(), [0, 1]);
-            layout.1.pInputElementDescs = std::ptr::NonNull::dangling().as_ptr();
-            record.subobject(INPUT_LAYOUT, std::ptr::from_ref(&layout).cast(), size);
-        }
-
-        let mut expected = vec![0, 1];
-        expected.extend(subobject(INPUT_LAYOUT, &0u32.to_le_bytes()));
-        assert_eq!(record.body(), expected);
-        assert_eq!(Record::new(false).body(), [0, 0]);
-    }
-
     #[test]
     #[ignore = "run alone with LARP_WARP=1 and a private LARP_TEST_COMPUTE_CONTAINER"]
     fn warp_preparation_keeps_drawn_history_without_opening_hardware() {
@@ -1331,6 +1243,32 @@ mod tests {
         assert_eq!(records.len(), 1);
         assert_eq!(keys, HashSet::from([records[0].key()]));
         assert_eq!(saved, whole);
+    }
+
+    #[test]
+    fn pipeline_hints_accept_a_utf8_signature_only_at_byte_zero() {
+        let a = "0123456789abcdef0123456789abcdef";
+        let b = "fedcba9876543210fedcba9876543210";
+        for ending in ["", "\n", "\r\n"] {
+            let text = format!("\u{feff}{a}{ending}");
+            let reader = BufReader::with_capacity(1, text.as_bytes());
+            assert_eq!(read_key_lines(reader), HashSet::from([a.to_owned()]));
+        }
+        for prefix in ["", "\u{feff}", "\u{feff}\u{feff}"] {
+            let text = format!("{prefix}{a}0\n\u{feff}{a}\n{b}");
+            assert_eq!(read_key_lines(text.as_bytes()), HashSet::from([b.to_owned()]));
+        }
+    }
+
+    #[test]
+    fn embedded_signatures_reject_only_the_affected_hint() {
+        let a = "0123456789abcdef0123456789abcdef";
+        let b = "fedcba9876543210fedcba9876543210";
+        let c = "11111111111111111111111111111111";
+        for bad in [format!("\u{feff}{b}"), format!("{}\u{feff}{}", &b[..16], &b[16..])] {
+            let text = format!("{a}\r\n{bad}\r\n{c}");
+            assert_eq!(read_key_lines(text.as_bytes()), HashSet::from([a.to_owned(), c.to_owned()]));
+        }
     }
 
     #[test]

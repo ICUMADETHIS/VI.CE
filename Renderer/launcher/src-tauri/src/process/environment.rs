@@ -2,6 +2,11 @@ use super::*;
 
 pub(super) const RAW_MOUSE_THREAD: &str = "LARP_MOUSE_RAW_THREAD";
 
+/// The ray tracing mode every launch passes as `LARP_RT`, whatever the stored
+/// `launch.rt` says (the config loader normalizes it to this too). PC Setup
+/// reads it to describe the mode the game actually runs with.
+pub(crate) const LAUNCH_RT: &str = "hardware";
+
 // A manual uninstall can leave the backup and INI beside the restored
 // loader. Only read contents when the two nonempty files are the same size.
 pub(super) fn different_loaders(game_dir: &Path) -> std::io::Result<bool> {
@@ -57,52 +62,6 @@ pub(super) fn overlay_theme_env(theme: &config::Theme) -> String {
     parts.join(";")
 }
 
-/// Configure the optional NTC experiment only for gameplay. A test profile can
-/// keep the NTC bundle beside the runner directory, while packaged installs
-/// keep it beside the runner itself.
-#[cfg(windows)]
-fn configure_ntc(child: &mut Command, root: &Path, launch: &config::LaunchOptions) -> Result<()> {
-    const KEYS: &[&str] = &[
-        "VODKA_TEXTURE_NTC_BC1", "VODKA_NTC_RESIDENT", "VODKA_NTC_STAGE_RESIDENT",
-        "VODKA_NTC_LINK_SHADERS", "VODKA_NTC_SHADER_HASH", "VODKA_NTC_CACHE_DIR",
-        "VODKA_NTC_DLL", "VODKA_NTC_CLI", "VODKA_NTC_HELPER_DXIL", "VODKA_NTC_TRANSCODE_DXIL",
-        "VODKA_NTC_DXC_DLL", "VODKA_NTC_PYTHON", "VODKA_NTC_BATCH_HELPER", "VODKA_NTC_CHAIN_HELPER",
-        "VODKA_NTC_STARTUP_SECONDS", "VODKA_NTC_STARTUP_WORKERS", "VODKA_NTC_GPU_THRESHOLD",
-    ];
-    let inherited_python = std::env::var_os("VODKA_NTC_PYTHON");
-    let inherited_cache = std::env::var_os("VODKA_NTC_CACHE_DIR");
-    for key in KEYS { child.env_remove(key); }
-    if launch.ntc_mode == "off" { return Ok(()); }
-    let files = ["ntc/libntc.dll", "ntc/ntc-cli.exe", "ntc/dstorage.dll", "ntc/dstoragecore.dll",
-        "ntc/ntc-mapped-helper.dxil", "ntc/ntc-transcode.dxil", "dxc/dxcompiler.dll", "dxc/dxil.dll", "tools/texture_ntc_batch.py",
-        "tools/texture_ntc_chain.py"];
-    let base = std::iter::once(root).chain(root.parent()).find(|base| files.iter().all(|f| base.join(f).is_file()));
-    let Some(base) = base else {
-        anyhow::ensure!(launch.ntc_mode != "on", "NTC runtime files are missing beside the VODKA core");
-        return Ok(());
-    };
-    let bundled_python = base.join("python/python.exe");
-    let python = inherited_python.unwrap_or_else(|| {
-        if bundled_python.is_file() { bundled_python.into_os_string() } else { "python".into() }
-    });
-    child.env("VODKA_TEXTURE_NTC_BC1", "*")
-        .env("VODKA_NTC_RESIDENT", "1").env("VODKA_NTC_STAGE_RESIDENT", "1")
-        .env("VODKA_NTC_LINK_SHADERS", "1")
-        .env("VODKA_NTC_CACHE_DIR", inherited_cache.unwrap_or_else(|| base.join("ntc-cache").into_os_string()))
-        .env("VODKA_NTC_DLL", base.join("ntc/libntc.dll"))
-        .env("VODKA_NTC_CLI", base.join("ntc/ntc-cli.exe"))
-        .env("VODKA_NTC_HELPER_DXIL", base.join("ntc/ntc-mapped-helper.dxil"))
-        .env("VODKA_NTC_TRANSCODE_DXIL", base.join("ntc/ntc-transcode.dxil"))
-        .env("VODKA_NTC_DXC_DLL", base.join("dxc/dxcompiler.dll"))
-        .env("VODKA_NTC_PYTHON", python)
-        .env("VODKA_NTC_BATCH_HELPER", base.join("tools/texture_ntc_batch.py"))
-        .env("VODKA_NTC_CHAIN_HELPER", base.join("tools/texture_ntc_chain.py"))
-        .env("VODKA_NTC_STARTUP_SECONDS", launch.ntc_startup_seconds.to_string())
-        .env("VODKA_NTC_STARTUP_WORKERS", launch.ntc_startup_workers.to_string())
-        .env("VODKA_NTC_GPU_THRESHOLD", launch.ntc_gpu_threshold.to_string());
-    Ok(())
-}
-
 /// The `LARP_*` variables `prepare_command` sets (or leaves unset on purpose) from the
 /// launcher's settings. The settings page's own launch keys (`SETTINGS` entries with an `env`,
 /// such as `LARP_RESOLUTION`) are managed too, through [`is_managed_larp_env`].
@@ -124,6 +83,7 @@ pub(super) const MANAGED_LARP_ENV_KEYS: &[&str] = &[
     "LARP_DLSS_PRESET",
     "LARP_DLSS_INT8",
     "LARP_DLSS_INT8_DIR",
+    "LARP_DLSS_INT8_FG",
     "LARP_OWNED",
     "LARP_RT",
     "LARP_SUBRENDER_WORKERS",
@@ -133,6 +93,7 @@ pub(super) const MANAGED_LARP_ENV_KEYS: &[&str] = &[
     "LARP_GAME_LANGUAGE",
     "LARP_ULTRAWIDE",
     "LARP_MODS_DIR",
+    "LARP_NO_LETTERBOX",
     "LARP_NO_TEARING",
     "LARP_VSYNC",
     "LARP_ASYNC_COMPUTE",
@@ -172,7 +133,29 @@ pub(super) fn prepare_command_for_adapter(
     kind: Kind,
     warp: Option<&std::ffi::OsStr>,
 ) -> Result<Command> {
-    build(&LaunchContext, config, root, kind, warp, true)
+    prepare_command_for_gpu(config, root, kind, warp, || Some("ampere".into()))
+}
+
+#[cfg(all(windows, test))]
+pub(super) fn prepare_command_for_gpu(
+    config: &Config,
+    root: &Path,
+    kind: Kind,
+    warp: Option<&std::ffi::OsStr>,
+    nvidia_arch: fn() -> Option<String>,
+) -> Result<Command> {
+    build_for_adapter(
+        &LaunchContext,
+        config,
+        root,
+        kind,
+        true,
+        LaunchAdapter {
+            warp,
+            display: None,
+            nvidia_arch,
+        },
+    )
 }
 
 #[cfg(target_os = "linux")]
@@ -188,6 +171,7 @@ pub(crate) fn dry_check(mut config: Config) -> Result<String> {
         Kind::Play,
         ctx.inherited("LARP_WARP"),
         false,
+        None,
     )?;
     ctx.preflight(&child, true)
 }
@@ -199,7 +183,44 @@ pub(super) fn build(
     kind: Kind,
     warp: Option<&std::ffi::OsStr>,
     write: bool,
+    display: Option<(u32, u32)>,
 ) -> Result<Command> {
+    build_for_adapter(
+        ctx,
+        config,
+        root,
+        kind,
+        write,
+        LaunchAdapter {
+            warp,
+            display,
+            nvidia_arch: || {
+                let hw = crate::hardware::detect();
+                (hw.vendor_id == Some(0x10de)).then_some(hw.arch)
+            },
+        },
+    )
+}
+
+struct LaunchAdapter<'a> {
+    warp: Option<&'a std::ffi::OsStr>,
+    display: Option<(u32, u32)>,
+    nvidia_arch: fn() -> Option<String>,
+}
+
+fn build_for_adapter(
+    ctx: &LaunchContext,
+    config: &Config,
+    root: &Path,
+    kind: Kind,
+    write: bool,
+    adapter: LaunchAdapter<'_>,
+) -> Result<Command> {
+    let LaunchAdapter {
+        warp,
+        display,
+        nvidia_arch,
+    } = adapter;
     let paths = &config.paths;
     config::validate_runner_target(&paths.larp_exe)?;
     if let Some(reason) = crate::cpu::incompatibility(&paths.larp_exe) {
@@ -235,7 +256,7 @@ pub(super) fn build(
     let Some(dir) = shader_replace else {
         #[cfg(target_os = "linux")]
         anyhow::bail!(
-            "Missing shader-replace folder. Extract the complete Linux archive or fix Shader Replacements in Settings."
+            "Missing shader-replace folder. Extract the complete Linux archive or fix Settings → Advanced → Overrides → Shader replacements folder."
         );
         #[cfg(windows)]
         anyhow::bail!(
@@ -245,8 +266,6 @@ pub(super) fn build(
     };
     child.env("LARP_SHADER_REPLACE", dir);
     let launch = &config.launch;
-    #[cfg(windows)]
-    if kind == Kind::Play { configure_ntc(&mut child, root, launch)?; }
     if kind == Kind::Shaders {
         // Match the screen effects selected during play without requiring a writable profile.
         if paths.data_dir.is_absolute() {
@@ -266,10 +285,10 @@ pub(super) fn build(
             && paths
                 .bindings
                 .try_exists()
-                .context("Checking the key bindings file (Settings -> Keybinds)")?;
+                .context("Checking the key bindings file (Settings → Launcher → Folders → Key bindings file)")?;
         if saved_bindings {
             config::validate_path("bindings", &paths.bindings)
-                .context("Key bindings file (Settings -> Keybinds)")?;
+                .context("Key bindings file (Settings → Launcher → Folders → Key bindings file)")?;
         }
         let data = config::data_dir(&paths.data_dir)?;
         child.env("LARP_DATA_DIR", data);
@@ -345,55 +364,57 @@ pub(super) fn build(
             ctx.inherited("LARP_XESS_PATH")
                 .unwrap_or(xess_dir.as_os_str()),
         );
-    if let Some(ref dir) = streamline_dir {
-        child.env(
-            "LARP_STREAMLINE_DIR",
-            ctx.inherited("LARP_STREAMLINE_DIR")
-                .unwrap_or(dir.as_os_str()),
-        );
+    let streamline_dir = ctx
+        .inherited("LARP_STREAMLINE_DIR")
+        .or_else(|| streamline_dir.as_deref().map(Path::as_os_str));
+    if let Some(dir) = streamline_dir {
+        child.env("LARP_STREAMLINE_DIR", dir);
     }
     let saved_settings = if paths.data_dir.is_absolute() {
         settings::load(&paths.data_dir).unwrap_or_default()
     } else {
         Values::new()
     };
-    let xess_fg_mult = if saved_settings.get("frame_generator").map(String::as_str) == Some("xess")
+    let choice = FrameGenChoice::resolve(|key| ctx.inherited(key), &saved_settings);
+    if kind == Kind::Play
+        && let Some(rate) = choice.xess
     {
-        match ctx
-            .inherited("LARP_FRAME_GENERATION")
-            .and_then(|s| s.to_str())
-            .or_else(|| saved_settings.get("frame_generation").map(String::as_str))
-        {
-            Some("2x") => Some("2"),
-            Some("3x") => Some("3"),
-            Some("4x") => Some("4"),
-            _ => None,
-        }
-    } else {
-        None
+        child.env("LARP_XESS_FG", rate.to_string());
+    }
+    let runtime = dlss_fg_runtime(launch, streamline_dir.is_some(), choice, nvidia_arch);
+    let mfg = match resolve_mfg_unlocker(root, &paths.game_dir, launch, runtime) {
+        Ok(path) => path,
+        // A stale optional DLL path must not block offline preparation, or
+        // Play when DLSS frame generation is only kept ready for F10.
+        Err(error) if kind == Kind::Play && choice.starts_dlss() => return Err(error),
+        Err(_) => None,
     };
-    if let Some(mult) = xess_fg_mult {
-        if kind == Kind::Play {
-            child.env("LARP_XESS_FG", mult);
+    if let Some(ref path) = mfg {
+        child.env("LARP_MFG_UNLOCKER", path);
+        if write && kind == Kind::Play {
+            mark_mfg_menu_seen(root);
         }
+    } else if runtime == DlssFg::Int8 {
+        child.env("LARP_DLSS_INT8_FG", "1");
+    }
+    // Only Auto can delegate the display size and other options to uw-options.ini.
+    let ultrawide = launch.ultrawide && launch.resolution == DEFAULT;
+    let output = if launch.resolution != DEFAULT {
+        Some(launch.resolution.as_str())
+    } else if ultrawide {
+        // Even outside auto_res's bounds, a fixed size in uw-options.ini can apply.
+        None
     } else {
-        match resolve_mfg_unlocker(root, &paths.game_dir, launch, streamline_dir.is_some()) {
-            Ok(Some(mfg)) => {
-                child.env("LARP_MFG_UNLOCKER", mfg);
-                if write && kind == Kind::Play {
-                    mark_mfg_menu_seen(root);
-                }
-            }
-            // A stale optional DLL path must not block offline preparation.
-            Err(error) if kind == Kind::Play => return Err(error),
-            _ => {}
-        }
-    }
-    if launch.resolution != DEFAULT {
+        let size = crate::hardware::default_resolution(&launch.console, display);
+        (size != crate::hardware::default_resolution(&launch.console, None)).then_some(size)
+    };
+    if let Some(output) = output {
         let resolution = SETTINGS.iter().find(|def| def.key == "resolution").unwrap();
-        child.env(resolution.env.unwrap(), &launch.resolution);
+        child.env(resolution.env.unwrap(), output);
     }
-    if launch.dlss_int8 != "off" {
+    // The INT8 proxy and Unlocker both hook NGX. Never load them together,
+    // including when the user selected INT8 upscaling with Ada 3x/4x.
+    if launch.dlss_int8 != "off" && mfg.is_none() {
         let dir = resolve_runtime_dir(root, &paths.game_dir, "dlss-int8", "dlssg_sm86.dll")
             .unwrap_or_else(|| root.join("dlss-int8"));
         child
@@ -401,8 +422,8 @@ pub(super) fn build(
             .env("LARP_DLSS_INT8_DIR", dir);
     }
     child
-        .env("LARP_RT", "hardware")
-        .env("LARP_ULTRAWIDE", if launch.ultrawide { "1" } else { "0" });
+        .env("LARP_RT", LAUNCH_RT)
+        .env("LARP_ULTRAWIDE", if ultrawide { "1" } else { "0" });
     // Optional mods never block shader preparation or Play. A missing
     // custom folder is reported in Mods and can be cleared there.
     if kind == Kind::Play || !crate::platform::WRAPPED {
@@ -476,6 +497,9 @@ pub(super) fn build(
     if !launch.game_language.is_empty() && launch.game_language != "auto" {
         child.env("LARP_GAME_LANGUAGE", &launch.game_language);
     }
+    if launch.no_letterbox {
+        child.env("LARP_NO_LETTERBOX", "1");
+    }
     if !launch.allow_tearing {
         child.env("LARP_NO_TEARING", "1");
     }
@@ -488,8 +512,8 @@ pub(super) fn build(
     if launch.weather_fix {
         child.env("LARP_WEATHER_FIX", "1");
     }
-    if kind == Kind::Play && launch.rain_fix {
-        child.env("LARP_RAIN_FIX", "1");
+    if kind == Kind::Play {
+        child.env("LARP_RAIN_FIX", if launch.rain_fix { "1" } else { "0" });
     } else {
         child.env_remove("LARP_RAIN_FIX");
     }
@@ -573,46 +597,5 @@ mod sdl_switch_tests {
                 );
             }
         }
-    }
-}
-
-#[cfg(all(windows, test))]
-mod ntc_tests {
-    use super::*;
-
-    fn value(command: &Command, key: &str) -> Option<std::ffi::OsString> {
-        command.get_envs().find(|(name, _)| name.eq_ignore_ascii_case(key))
-            .and_then(|(_, value)| value.map(std::ffi::OsStr::to_os_string))
-    }
-
-    #[test]
-    fn detects_bundle_and_applies_load_and_gpu_limits() {
-        let temp = tempfile::tempdir().unwrap();
-        let base = temp.path();
-        let root = base.join("runner");
-        fs::create_dir(&root).unwrap();
-        for name in ["ntc/libntc.dll", "ntc/ntc-cli.exe", "ntc/dstorage.dll", "ntc/dstoragecore.dll",
-            "ntc/ntc-mapped-helper.dxil", "ntc/ntc-transcode.dxil", "dxc/dxcompiler.dll", "dxc/dxil.dll", "tools/texture_ntc_batch.py",
-            "tools/texture_ntc_chain.py"] {
-            let path = base.join(name);
-            fs::create_dir_all(path.parent().unwrap()).unwrap();
-            fs::write(path, b"fixture").unwrap();
-        }
-        let launch = config::LaunchOptions::default();
-        let mut child = Command::new("fixture.exe");
-        configure_ntc(&mut child, &root, &launch).unwrap();
-        assert_eq!(value(&child, "VODKA_NTC_RESIDENT").as_deref(), Some(std::ffi::OsStr::new("1")));
-        assert_eq!(value(&child, "VODKA_NTC_STARTUP_SECONDS").as_deref(), Some(std::ffi::OsStr::new("360")));
-        assert_eq!(value(&child, "VODKA_NTC_STARTUP_WORKERS").as_deref(), Some(std::ffi::OsStr::new("24")));
-        assert_eq!(value(&child, "VODKA_NTC_GPU_THRESHOLD").as_deref(), Some(std::ffi::OsStr::new("75")));
-        assert_eq!(value(&child, "VODKA_NTC_DLL"), Some(base.join("ntc/libntc.dll").into_os_string()));
-        let mut disabled = Command::new("fixture.exe");
-        let mut launch = launch;
-        launch.ntc_mode = "off".into();
-        configure_ntc(&mut disabled, &root, &launch).unwrap();
-        assert!(value(&disabled, "VODKA_NTC_RESIDENT").is_none());
-        fs::remove_file(base.join("ntc/libntc.dll")).unwrap();
-        launch.ntc_mode = "on".into();
-        assert!(configure_ntc(&mut Command::new("fixture.exe"), &root, &launch).is_err());
     }
 }

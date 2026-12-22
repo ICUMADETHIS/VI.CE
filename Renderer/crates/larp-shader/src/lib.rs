@@ -17,6 +17,7 @@ pub mod native;
 pub mod resource;
 pub mod spill;
 pub mod structure;
+pub mod wide_tiles;
 
 pub use dxbc::{Container, FourCC, Part};
 pub use dxil::{DxilProgram, ShaderKind, XboxExtras};
@@ -95,9 +96,6 @@ pub fn sources() -> &'static [&'static str] {
         include_str!("emit/meshcounts.rs"),
         include_str!("emit/meshexact.rs"),
         include_str!("emit/mod.rs"),
-        include_str!("emit/ntc_linker.rs"),
-        #[cfg(feature = "ntc")]
-        include_str!("../../../tools/ntc_link_helper.hlsl"),
         include_str!("emit/own_bits.rs"),
         include_str!("emit/postfx.rs"),
         include_str!("emit/rect.rs"),
@@ -120,6 +118,7 @@ pub fn sources() -> &'static [&'static str] {
         include_str!("resource.rs"),
         include_str!("spill.rs"),
         include_str!("structure.rs"),
+        include_str!("wide_tiles.rs"),
     ]
 }
 
@@ -193,24 +192,6 @@ pub const SWITCHES: &[&str] = &[
     "LARP_WAVE32_INTRINSICS",
     "LARP_WAVE_FAST_SKIP",
     "LARP_WAVE_UNIFORM_OPT",
-    "VODKA_ALIGNED_RAW_LOADS",
-    "VODKA_BLACKWELL_OCCUPANCY",
-    "VODKA_GLOBAL_WAVE64_OPT",
-    "VODKA_HOT_PROFILES_V75",
-    "VODKA_INLINE_SHIFTS",
-    "VODKA_L_HANDLE_DISTANCE",
-    "VODKA_L_LOAD_DISTANCE",
-    "VODKA_L_LOAD_DISTANCE_MAX",
-    "VODKA_L_PAIR_HOT",
-    "VODKA_L_RAW_CONTAINMENT",
-    "VODKA_MESH_OPT",
-    "VODKA_NATIVE_BOUNDS",
-    "VODKA_PS_ABORT_NO_KILL",
-    "VODKA_SCOPED_USER_ZERO",
-    "VODKA_SHADOW_GEOM_STRIP",
-    "VODKA_SMART_LOOP_BOUNDS",
-    "VODKA_VGPR_LICM_CAP",
-    "VODKA_WAVE64_FAST_FORMS",
 ];
 
 /// Keep the paired-code allocator fallback and the three paired shadow routes

@@ -113,9 +113,7 @@ static InfoKey key_of(const D3D12_RESOURCE_DESC* d) {
 // The most descriptions kept; past it the cache starts again.
 static const size_t INFO_KEPT = 16384;
 
-static const UINT32 LARP_D3D12MA_NOT_ZEROED = 4;
 struct Heaps {
-    bool not_zeroed = false;
     bool cache = false;
     std::shared_mutex infoLock;
     std::unordered_map<InfoKey, D3D12_RESOURCE_ALLOCATION_INFO, InfoKeyHash> infos;
@@ -156,13 +154,20 @@ static D3D12_HEAP_FLAGS holds(int target) {
 
 // The pool of a non-committed texture: targets apart, then by 4 KiB
 // alignment and size.
-static int pool_for(bool target, bool on_small, UINT64 size) {
+static constexpr int pool_for(bool target, bool on_small, UINT64 size) {
     if (target) return 1;
     if (on_small) return 2;
     if (size <= MEDIUM_MOST) return 0;
     if (size <= LARGE_MOST) return 3;
     return 4;
 }
+
+// Keep the order reported by the card memory summary in sync with placement.
+static_assert(pool_for(false, false, MEDIUM_MOST) == 0);
+static_assert(pool_for(true, false, MEDIUM_MOST) == 1);
+static_assert(pool_for(false, true, 4096) == 2);
+static_assert(pool_for(false, false, LARGE_MOST) == 3);
+static_assert(pool_for(false, false, LARGE_MOST + 1) == 4);
 
 // A pool's heap size for pools of `block` bytes.
 static UINT64 block_for_pool(UINT64 block, int pool) {
@@ -254,7 +259,6 @@ static HRESULT create(ID3D12Device* device, IDXGIAdapter* adapter, UINT64 block,
     made->allocator = nullptr;
     for (D3D12MA::Pool*& pool : made->pools) pool = nullptr;
     made->block = block;
-    made->not_zeroed = (flags & LARP_D3D12MA_NOT_ZEROED) != 0;
     made->cache = (flags & LARP_D3D12MA_INFO_CACHE) != 0;
     D3D12MA::g_LarpTlsfNarrowSearch.store((flags & LARP_D3D12MA_NARROW_SEARCH) != 0, std::memory_order_relaxed);
     for (int i = 0; i < 5; ++i) made->sizes[i] = block_for_pool(block, i);
@@ -384,14 +388,7 @@ static HRESULT place(Heaps* heaps, ID3D12Device* device, const D3D12_RESOURCE_DE
         own.HeapType = D3D12_HEAP_TYPE_DEFAULT;
         own.ExtraHeapFlags = holds(target);
         own.Flags = D3D12MA::ALLOCATION_FLAG_COMMITTED;
-        // As for recycled pieces, texevents uploads every visible level before use.
-        if (heaps->not_zeroed && desc->Flags == D3D12_RESOURCE_FLAG_NONE && desc->SampleDesc.Count == 1)
-            own.ExtraHeapFlags |= D3D12_HEAP_FLAG_CREATE_NOT_ZEROED;
         hr = heaps->allocator->AllocateMemory(&own, info, &allocation);
-        if (FAILED(hr) && own.ExtraHeapFlags != holds(target)) {
-            own.ExtraHeapFlags = holds(target);
-            hr = heaps->allocator->AllocateMemory(&own, info, &allocation);
-        }
         *how = 2;
     } else {
         pool = pool_for(target, on_small, info->SizeInBytes);
@@ -653,7 +650,9 @@ extern "C" HRESULT larp_d3d12ma_relocate(Heaps* heaps, ID3D12Device* device, ID3
 
 // The pools' heaps: their count and bytes (a pass over them, for a line said now and then). What
 // `larp_d3d12ma_bytes` counts beyond these bytes is in heaps of one texture.
-extern "C" void larp_d3d12ma_blocks(Heaps* heaps, UINT64* count, UINT64* bytes) {
+// Also return [block bytes, allocated bytes] for each pool in this same pass.
+extern "C" void larp_d3d12ma_blocks(Heaps* heaps, UINT64* count, UINT64* bytes, UINT64 pools[5][2]) {
+    static_assert(sizeof(heaps->pools) / sizeof(heaps->pools[0]) == 5);
     *count = 0;
     *bytes = 0;
     for (D3D12MA::Pool* pool : heaps->pools) {
@@ -661,5 +660,8 @@ extern "C" void larp_d3d12ma_blocks(Heaps* heaps, UINT64* count, UINT64* bytes) 
         pool->GetStatistics(&s);
         *count += s.BlockCount;
         *bytes += s.BlockBytes;
+        (*pools)[0] = s.BlockBytes;
+        (*pools)[1] = s.AllocationBytes;
+        ++pools;
     }
 }

@@ -11,7 +11,7 @@ function $(id){
 }
 const cfg=Object.freeze({paths:{gameDir:'test'},launch:Object.freeze({resolution:'1920x1080',useMfgUnlocker:true})})
 const values={upscaler:'dlss',upscaler_mode:'ultra quality',frame_generation:'2x',frame_rate:'60'}
-const ctx={$,cfg,values,document:{body:{classList:{toggle(){}}}},ready:true,active:'',look:'Vision',text:String}
+const ctx={$,cfg,values,syncBackgroundAnimation(){},document:{body:{classList:{toggle(){}}}},ready:true,active:'',look:'Vision',text:String}
 vm.runInNewContext(script.slice(script.indexOf('function render('),script.indexOf('async function start(kind)')),ctx)
 assert.deepEqual(modes,['warm','visionBalancedFg','visionBalanced','visionFlow','vision','visionFg','vision720Fg','vision720','predict','predictLook','warmNoReflex','explore','stable','quality','pacing','frames','clean','normal','savedRtOff'])
 for(const mode of modes){
@@ -23,7 +23,7 @@ for(const mode of modes){
   assert.equal(summary.includes('dlss quality'),mode==='quality')
   assert.equal(summary.includes('Frame Gen off'),!['normal','savedRtOff','visionFg','vision720Fg','visionBalancedFg'].includes(mode))
   assert.equal(summary.includes('ReShade off'),!['frames','normal','savedRtOff','predictLook'].includes(mode)&&!mode.startsWith('vision'))
-  assert.equal(summary.includes('NED Vision 0.1.1'),mode.startsWith('vision'))
+  assert.equal(summary.includes('NED Vision 0.1.2'),mode.startsWith('vision'))
   assert.equal(ctx.launchOptions('play').mode,mode==='savedRtOff'?'normal':mode)
   if(mode==='savedRtOff'){
     assert.equal(ctx.launchOptions('play').trial,'savedRtOff')

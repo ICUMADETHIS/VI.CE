@@ -57,7 +57,7 @@ pub const ASSET_NAME: &str = "vodka-win64.zip";
 pub const CHECKSUMS_NAME: &str = "SHA256SUMS.txt";
 // Upstream release history has its own numbering. It is not exposed
 // through the VI.CE command handler. Never compare it with VI.CE SemVer.
-pub const CURRENT_VERSION: &str = "0.7.7";
+pub const CURRENT_VERSION: &str = "0.9.0";
 
 const MAX_RELEASE_ZIP: u64 = 256 * 1024 * 1024;
 const MAX_RELEASE_MEMBER: u64 = 128 * 1024 * 1024;

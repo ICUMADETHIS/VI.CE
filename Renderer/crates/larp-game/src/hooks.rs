@@ -368,6 +368,27 @@ pub struct RangeAllocator {
     pub head_b: usize,
 }
 
+/// The reflections' two tile lists, for each of the title's three kinds of
+/// reflecting surface: one lists tiles by half-size texel, the other by
+/// pixel.
+#[derive(Debug, Clone, Copy)]
+pub struct ReflectionTiles {
+    /// The frame reset's callback that makes the reflections' textures and
+    /// buffers for the current quality level, each from the object its slot
+    /// holds. Traced at the screen's size (global illumination at ultra) the
+    /// reflections need one list, and the second slot gets the first's
+    /// buffer and view.
+    pub setup: Function,
+    /// Offsets in the image of the first list's slots and the second's: the
+    /// buffers, then their views.
+    pub slots: [(usize, usize); 2],
+}
+
+impl ReflectionTiles {
+    /// The kinds of surface, a pointer each in every set of slots.
+    pub const KINDS: usize = 3;
+}
+
 /// The title's pick of its upscaler (`LARP_UPSCALER`, `larp_gpu::dlss`).
 #[derive(Debug, Clone, Copy)]
 pub struct UpscalerMode {
@@ -497,10 +518,19 @@ pub struct RecordRoom {
     /// are the last thing the title puts in it.
     pub region: usize,
     pub region_size: usize,
-    /// A record's size, and the most bytes the title makes the pool for:
-    /// an index has 17 bits, all of them set is the end of the free list.
+    /// A record's size, and the most records the title's code is safe with:
+    /// the list of those given back in a frame (image+0x8F71F50, filled by
+    /// title+0xB4480) has this many places and no check. The pool itself
+    /// could have 131,071.
     pub record: usize,
     pub most: usize,
+    /// In the pool's allocator, behind its lock: `mov [rsi],eax` (the
+    /// record's index, to the caller) and `mov rax,rdi` (its address). With
+    /// no record left rdi is null here, and the record is written next.
+    pub taken: Function,
+    /// The index (u32) of the record that stands for none: made first, what
+    /// a set is created with, never given back.
+    pub none: usize,
 }
 
 /// Title functions the copy-back replacements call, by offset in the image.
@@ -1270,6 +1300,9 @@ pub struct Hooks {
     /// of the free list besides the pool's init and its alloc; its callers
     /// reach it through a jump and a tail call.
     pub view_pool_free: Option<Function>,
+    /// The reflections' tile lists, which stay one buffer after the level
+    /// that shares them.
+    pub reflection_tiles: Option<ReflectionTiles>,
     /// `tex_stream_band_from_thresholds(d2, thresholds, n, scale) -> band`
     /// (xmm0, rdx, r8d, xmm3; the band in eax): the first `i` below `n`
     /// with `thresholds[i] > d2 * scale` (an unordered compare is not
@@ -1755,6 +1788,11 @@ const HOOKS: &[Hooks] = &[Hooks {
         entry: &[0x48, 0x89, 0xC8, 0x48, 0x2B, 0x05, 0x5E, 0x6F, 0x63, 0x02],
         rip_relative: &[6],
     }),
+    reflection_tiles: Some(ReflectionTiles {
+        // push rbp, r15, r14, r13.
+        setup: Function { rva: 0x1EE_A9E0, entry: &[0x55, 0x41, 0x57, 0x41, 0x56, 0x41, 0x55], rip_relative: &[] },
+        slots: [(0x876_E680, 0x876_E640), (0x876_E6A0, 0x876_E660)],
+    }),
     // test r8d, r8d; jz short (compared only: the function is replaced, not
     // run).
     stream_band: Some(Function { rva: 0x4F5_0520, entry: &[0x45, 0x85, 0xC0, 0x74, 0x2C], rip_relative: &[] }),
@@ -2027,7 +2065,9 @@ const HOOKS: &[Hooks] = &[Hooks {
         region: 0x77A_EB08,
         region_size: 0x77A_EB18,
         record: 48,
-        most: 0x5F_FFFF,
+        most: 40_000,
+        taken: Function { rva: 0x4F3_FC06, entry: &[0x89, 0x06, 0x48, 0x89, 0xF8], rip_relative: &[] },
+        none: 0x6BA_7C30,
     }),
     rain_height_range: Some(RainHeightRange {
         // push rsi, rdi; sub rsp, 38h.
@@ -2417,12 +2457,20 @@ mod tests {
 
     #[test]
     fn record_room_names_the_frame_heaps_layout() {
-        let room = hooks(retail().blake3).unwrap().record_room.unwrap();
+        let hash = retail().blake3;
+        assert!(hooks(&hash[..63]).and_then(|h| h.record_room).is_none());
+        let table = hooks(hash).unwrap();
+        let room = table.record_room.unwrap();
+        let events = table.heap_events.unwrap();
+        assert_eq!(room.record, events.record_pool.record);
+        assert!(events.record_rebuild.rva + events.record_rebuild.entry.len() <= room.taken.rva);
         let [op, rel @ ..] = room.laid_out.bytes;
         assert_eq!(op, 0xE8);
         assert_eq!((room.laid_out.rva + 5).checked_add_signed(i32::from_le_bytes(rel) as isize), Some(0xCC_8170));
-        // The title's own limit: one record short of the index that ends its free list.
-        assert_eq!(room.most / room.record, 0x1_FFFF);
+        // All records given back in one frame fit their list: a count and 40,000 places (0x27108 bytes a frame).
+        assert_eq!(8 + room.most * 4, 0x2_7108);
+        // And an index has 17 bits, all of them set is the end of the free list.
+        assert!(room.most < 0x1_FFFF);
     }
 
     #[test]

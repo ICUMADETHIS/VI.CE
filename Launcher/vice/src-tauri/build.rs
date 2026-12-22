@@ -26,8 +26,8 @@ fn emit_shipped_shaders() {
             }
         }
     }
-    println!("cargo:rerun-if-changed=shaders-077.sha256");
-    let release: Vec<_> = include_str!("shaders-077.sha256").lines()
+    println!("cargo:rerun-if-changed=shaders-090.sha256");
+    let release: Vec<_> = include_str!("shaders-090.sha256").lines()
         .map(|line| line.split_once("  ").unwrap().1)
         .filter(|name| !name.contains('/')).collect();
     names.extend(release.iter().map(|s| s.to_string()));

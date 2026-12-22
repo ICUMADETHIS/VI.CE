@@ -39,13 +39,13 @@ for(const key of Object.keys(defs)){
   if(!['desired_fps','graphics_quality_preset'].includes(key))assert(fields.has(key),key)
 }
 for(const [key,page] of Object.entries({
-  shadowIsolation:'lighting',local_shadow_quality:'lighting',rt_dynamic_shadows:'lighting',
-  descriptorBatch:'engine',hdr_paper_white:'display',frame_warp:'render',
+  full_reflections:'lighting',local_shadow_quality:'lighting',rt_dynamic_shadows:'lighting',
+  copyBudget:'engine',hdr_paper_white:'display',frame_warp:'render',
   vehicle_lod_bias:'world',mirror_quality:'fxFields',dsInput:'pad'
 }))assert.equal(fields.get(key)?.page,page,key)
 for(const [key,original,selected,expected] of [
   ['keptMipsMb',null,'3072',3072],['dstorageCacheGb',4,'default',null],
-  ['subrenderWorkers',8,'5',5],['shadowIsolation',true,'off',false],
+  ['subrenderWorkers',8,'5',5],['copyBudget',true,'off',false],
   ['dsInput','auto','native','native']
 ]){
   cfg.launch[key]=original
@@ -76,7 +76,7 @@ for(const key of ['resolution','frame_generation','vehicle_max_texture_quality',
   assert(fields.get(key).overridden,key)
 }
 assert.equal(nodes.overrides.hidden,false)
-assert(!fields.get('shadowIsolation').overridden)
+assert(!fields.get('copyBudget').overridden)
 ctx.recoveryMode=()=>'normal'
 ctx.markOverrides()
 assert.equal(nodes.overrides.hidden,true)

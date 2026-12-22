@@ -1,4 +1,4 @@
-> **VI.CE 0.1.1 test branch** — [Integration notes](INTEGRATION-0.1.1.md). This build has not been playtested.
+> **VI.CE 0.1.2 test branch** — [Integration notes](INTEGRATION-0.1.2.md). This build has not been playtested.
 
 
 

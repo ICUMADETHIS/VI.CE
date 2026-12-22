@@ -53,28 +53,24 @@ fn entry(line: &str) -> Option<(&str, &str)> {
 }
 
 fn parse_value(def: &title::Setting, value: &str) -> Option<&'static str> {
-    if value.eq_ignore_ascii_case(DEFAULT) {
+    if def.is_default_value(value) {
         return Some(DEFAULT);
     }
-    def.choices
-        .iter()
-        .find(|choice| choice.text.eq_ignore_ascii_case(value))
-        .or_else(|| {
-            let number = value.parse::<f64>().ok()?;
-            def.choices
-                .iter()
-                .find(|choice| (choice.value - number).abs() < 1e-4)
-        })
-        .map(|choice| choice.text)
+    def.choice_index(value).map(|index| def.choices[index].text)
 }
 
 fn parse(text: &str) -> Values {
     let mut values = Values::new();
+    let has_full_reflections = text.lines().filter_map(entry).any(|(key, _)| key == "full_reflections");
     for (key, value) in text
         .trim_start_matches('\u{feff}')
         .lines()
         .filter_map(entry)
     {
+        let (key, value) = if key == "reflection_resolution" {
+            if has_full_reflections { continue; }
+            ("full_reflections", if value.eq_ignore_ascii_case("full") { "on" } else { "off" })
+        } else { (key, value) };
         if let Some(def) = SETTINGS
             .iter()
             .find(|def| !def.at_launch() && !def.ini_only() && def.key == key)
@@ -174,6 +170,9 @@ fn rewrite(text: &str, changes: &Values) -> Result<String> {
             out.push(line.to_owned());
             continue;
         };
+        if key == "reflection_resolution" && changes.contains_key("full_reflections") {
+            continue;
+        }
         let Some(def) = defs.get(key) else {
             out.push(line.to_owned());
             continue;
@@ -264,6 +263,16 @@ pub fn save(data_dir: &Path, changes: &Values) -> Result<Values> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn legacy_reflection_resolution_maps_to_full_reflections() {
+        let old = "[picture]\nreflection_resolution = full\n";
+        assert_eq!(parse(old)["full_reflections"], "on");
+        assert_eq!(parse("reflection_resolution = full\nfull_reflections = off\n")["full_reflections"], "off");
+        let updated = rewrite(old, &Values::from([("full_reflections".into(), "off".into())])).unwrap();
+        assert!(!updated.contains("reflection_resolution"));
+        assert_eq!(parse(&updated)["full_reflections"], "off");
+    }
 
     #[test]
     fn first_person_fov_has_a_distinct_default_and_preserves_camera_mode() {

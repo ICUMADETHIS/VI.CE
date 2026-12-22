@@ -1675,9 +1675,7 @@ void comp_main()
     {
         _5309 = xch[_5305];
     }
-    float _5347 = asfloat(_5309) + asfloat(_5303);
-    // Only _4913 selects this sum. Keep the half-width atlas and _4852 unchanged.
-    if ((_175 & 1u) == 0u) _5347 = saturate(_5347 * (1.0f / 9.0f));
+    float _5347 = (asfloat(_5309) + asfloat(_5303)) * (1.0f / 9.0f);
     uint _5349 = _4913 ? asuint(_5347) : _4852;
     // The record, map entry and spread are uniform over the 8x8 group.
     // All 64 lanes must reach the filter barriers, including masked lanes.

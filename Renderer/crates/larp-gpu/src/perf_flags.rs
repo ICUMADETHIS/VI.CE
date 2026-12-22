@@ -4,6 +4,24 @@
 
 use std::sync::OnceLock;
 
+/// Default-on switches with all four explicit off words. Older flags using
+/// `env_bool` retain their original `0` / `off` semantics.
+pub(crate) fn default_on_flag(asked: Option<&str>) -> bool {
+    !asked.map(str::trim).is_some_and(|v| {
+        v == "0"
+            || v.eq_ignore_ascii_case("off")
+            || v.eq_ignore_ascii_case("false")
+            || v.eq_ignore_ascii_case("no")
+    })
+}
+
+/// Read and log once inside the caller's process-wide initializer.
+pub(crate) fn env_default_on(var: &str, label: &str) -> bool {
+    let on = default_on_flag(std::env::var(var).ok().as_deref());
+    tracing::info!(on, "perf: {label} ({var})");
+    on
+}
+
 #[inline]
 pub(crate) fn env_bool(cell: &OnceLock<bool>, var: &str, label: &str) -> bool {
     *cell.get_or_init(|| {
@@ -71,6 +89,28 @@ pub(crate) fn upload_heap_retain() -> bool {
     env_bool(&ON, "LARP_UPLOAD_HEAP_RETAIN", "bounded upload heap reserve")
 }
 
+/// Exercise the real cached switches in fresh processes. Remove inherited
+/// overrides, then disable one switch at a time to catch crossed wires.
+#[cfg(test)]
+pub(crate) fn check_default_on<const N: usize>(test: &str, names: [&str; N], read: impl FnOnce() -> [bool; N]) {
+    for name in names {
+        for value in [None, Some("0"), Some("off"), Some("false"), Some("no"), Some(" OFF ")] {
+            if !crate::descriptor::stage::run_isolated_with(test, |cmd| {
+                for key in names {
+                    cmd.env_remove(key);
+                }
+                if let Some(value) = value {
+                    cmd.env(name, value);
+                }
+            }) {
+                // In the child every switch is either unset or explicitly off.
+                assert_eq!(read(), names.map(|key| std::env::var_os(key).is_none()), "{names:?}");
+                return;
+            }
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::flag_on;
@@ -90,13 +130,4 @@ mod tests {
             assert!(!flag_on(Some(OsStr::new(v))), "{v:?} should turn the flag off");
         }
     }
-}
-
-pub(crate) fn opt_in(value: Option<&str>) -> bool {
-    value.map(str::trim) == Some("1")
-}
-
-pub(crate) fn heap_not_zeroed() -> bool {
-    static ON: OnceLock<bool> = OnceLock::new();
-    *ON.get_or_init(|| opt_in(std::env::var("VODKA_HEAP_NOT_ZEROED").ok().as_deref()))
 }

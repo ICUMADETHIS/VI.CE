@@ -3,8 +3,7 @@
 param(
     [ValidateSet('Release','Instrument','Optimise')]
     [string]$Mode = 'Release',
-    [string]$Profile,
-    [switch]$Ntc
+    [string]$Profile
 )
 $ErrorActionPreference = 'Stop'
 $previous = $env:RUSTFLAGS
@@ -26,10 +25,6 @@ try {
         $flags += " -Cprofile-use=$((Resolve-Path -LiteralPath $Profile).Path)"
     }
     if ($flags -match '=\S*\s(?!-C)') { throw 'Use profile paths without spaces.' }
-    if ($Ntc) {
-        if (!$env:VODKA_NTC_SDK_INCLUDE) { throw 'Set VODKA_NTC_SDK_INCLUDE to RTXNTC-Library/include.' }
-        $features += 'ntc'
-    }
     if ($features.Count) { $options += @('--features',($features -join ',')) }
     $env:RUSTFLAGS = $flags
     cargo @options

@@ -122,8 +122,6 @@ struct Global {
     init: Option<u32>,
     /// Internal and written: a per-invocation variable (`init` is undef).
     private: bool,
-    #[cfg(any(test, feature = "ntc"))]
-    external_constant: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
@@ -132,8 +130,6 @@ enum Const {
     Float(u32),
     Undef,
     Aggregate(Vec<u32>),
-    #[cfg(any(test, feature = "ntc"))]
-    BitcastGlobal(u32, Ty),
 }
 
 /// LLVM binary opcodes (the same codes serve the float forms).
@@ -991,58 +987,6 @@ impl Module {
     /// non-finite-producing op (`fdiv`/`v_rcp_f32`, `log2`, `rsqrt`, `exp2`, or
     /// a non-finite constant), traced up to `depth` hops through selects, phis,
     /// bitcasts, negations, and `fabs`.
-    /// Whether `v` is provably a finite `f32` (neither NaN nor ±Inf), traced up
-    /// to `depth` hops through finite-preserving operations.
-    pub(crate) fn is_provably_finite(&self, v: V, depth: u32) -> bool {
-        match v {
-            V::Const(_) => self.f32_value(v).is_some_and(f32::is_finite),
-            V::Inst(idx) => {
-                let inst = &self.insts[idx as usize];
-                match &inst.op {
-                    Op::Cast(Cast::UiToFp | Cast::SiToFp, _) => true,
-                    Op::Call(f, args) => {
-                        let name = self.funcs[*f as usize].name.as_str();
-                        if name == "dx.op.unary.f32" {
-                            match args.first().and_then(|&op| self.int_value(op)) {
-                                // 7 = Saturate: always in [0, 1] (NaN -> 0).
-                                Some(7) => true,
-                                // 6 = FAbs, 22 = Frc
-                                Some(6 | 22) if depth > 0 => {
-                                    args.get(1).is_some_and(|&a| self.is_provably_finite(a, depth - 1))
-                                }
-                                _ => false,
-                            }
-                        } else if name == "dx.op.binary.f32" && depth > 0 {
-                            match args.first().and_then(|&op| self.int_value(op)) {
-                                // 35 = FMax, 36 = FMin
-                                Some(35 | 36) => {
-                                    args.get(1).is_some_and(|&a| self.is_provably_finite(a, depth - 1))
-                                        && args.get(2).is_some_and(|&b| self.is_provably_finite(b, depth - 1))
-                                }
-                                _ => false,
-                            }
-                        } else {
-                            false
-                        }
-                    }
-                    Op::Bin(Bin::Sub, a, b)
-                        if depth > 0
-                            && matches!(self.types[inst.ty.0 as usize], TypeDef::Float)
-                            && self.f32_value(*a) == Some(0.0) =>
-                    {
-                        self.is_provably_finite(*b, depth - 1)
-                    }
-                    Op::Select(_, t, f) if depth > 0 => {
-                        self.is_provably_finite(*t, depth - 1)
-                            && self.is_provably_finite(*f, depth - 1)
-                    }
-                    _ => false,
-                }
-            }
-            _ => false,
-        }
-    }
-
     pub(crate) fn may_be_non_finite(&self, v: V, depth: u32) -> bool {
         match v {
             V::Const(_) => self.f32_value(v).is_some_and(|x| !x.is_finite()),
@@ -1296,24 +1240,8 @@ impl Module {
             space,
             init: None,
             private: false,
-            #[cfg(any(test, feature = "ntc"))]
-            external_constant: false,
         });
         V::Global(self.globals.len() as u32 - 1)
-    }
-
-    #[cfg(any(test, feature = "ntc"))]
-    pub fn library_global(&mut self, name: &str, ty: Ty) -> V {
-        let value = self.global(name, ty, 0);
-        if let V::Global(n) = value { self.globals[n as usize].external_constant = true; }
-        value
-    }
-
-    #[cfg(any(test, feature = "ntc"))]
-    pub fn library_resource_pointer(&mut self, global: V, target: Ty) -> V {
-        let V::Global(n) = global else { panic!("resource is not a global") };
-        let source = self.type_of(global);
-        self.constant(target, Const::BitcastGlobal(n, source))
     }
 
     /// A per-invocation variable (an internal, written global, `static` in
@@ -1895,7 +1823,8 @@ impl Module {
                                     false
                                 }
                                 Op::Call(f, _) => {
-                                    matches!(self.funcs[*f as usize].attr, Some(Attr::ReadNone | Attr::ReadOnly))
+                                    // ReadOnly loads may observe writes ordered by the anchor barrier.
+                                    matches!(self.funcs[*f as usize].attr, Some(Attr::ReadNone))
                                         || self.dx_code(id).is_some_and(|code| {
                                             matches!(code, 1..=46 | 59 | 82..=102 | 111..=122 | 131 | 132 | 216..=218)
                                         })
@@ -2130,12 +2059,7 @@ impl Module {
             // section]
             let (constant, init, linkage) = match g.init {
                 Some(i) => (u64::from(!g.private), first_const + u64::from(i) + 1, 3),
-                None => {
-                    #[cfg(any(test, feature = "ntc"))]
-                    { (u64::from(g.external_constant), 0, 0) }
-                    #[cfg(not(any(test, feature = "ntc")))]
-                    { (0, 0, 0) }
-                },
+                None => (0, 0, 0),
             };
             w.record(
                 7,
@@ -2194,8 +2118,6 @@ impl Module {
                     r.extend(ids.iter().map(|&i| const_id(i)));
                     w.record(7, &r);
                 }
-                #[cfg(any(test, feature = "ntc"))]
-                Const::BitcastGlobal(global, source) => w.record(11, &[Cast::Bitcast as u64, u64::from(source.0), u64::from(*global)]),
             }
         }
         w.exit();
@@ -2341,8 +2263,8 @@ impl Module {
         }
         w.exit();
 
-        let strict_cone = if self.fast_fp {
-            self.strict_fp_cone()
+        let strict_fp = if self.fast_fp {
+            self.strict_fp_insts()
         } else {
             Vec::new()
         };
@@ -2360,38 +2282,20 @@ impl Module {
                 };
                 match &inst.op {
                     Op::Bin(op, a, b) => {
-                        // Emit LLVM 3.7 fast-math flags outside `strict_fp_cone`:
-                        // - `arcp` (`0x10`, without `nnan`/`ninf`/`nsz`/`UnsafeAlgebra`)
-                        //   on `1.0 / x` reciprocals so backends can emit 1-inst
-                        //   `MUFU.RCP` / `v_rcp_f32` while preserving `1.0 / ±0.0 = ±Inf`
-                        //   and `1.0 / NaN = NaN` (`ShallowWaterSim`, `PS_InteractionFoam`).
-                        // - `fast` (`0x1f`) on finite `add`/`sub`/`mul` (excluding
-                        //   `fsub ±0.0, x` negations and `may_be_non_finite` operands
-                        //   such as `log2(0.0) * 0.25` in `PS_FoamIntensity`).
-                        let fmf = if self.fast_fp
-                            && !strict_cone[i as usize]
+                        // Emit LLVM 3.7 `fast` (`0x1f`) on non-position/non-depth f32
+                        // arithmetic so NVIDIA's DXIL->SASS backend can emit 1-inst
+                        // `MUFU.RCP` for `1.0 / x` and fuse `FFMA`, while keeping the
+                        // entire `SV_Position` / `SV_Depth*` / clip / cull backward cone,
+                        // `isSpecialFloat` / `ord` / `uno` inputs, and `fsub -0.0, x`
+                        // sign-bit negations strictly IEEE-exact.
+                        let is_fneg = *op == Bin::Sub && self.f32_value(*a) == Some(0.0);
+                        if self.fast_fp
+                            && !strict_fp[i as usize]
+                            && !is_fneg
                             && matches!(self.types[inst.ty.0 as usize], TypeDef::Float)
+                            && matches!(op, Bin::Add | Bin::Sub | Bin::Mul | Bin::SDiv)
                         {
-                            match op {
-                                Bin::SDiv if self.f32_value(*a) == Some(1.0) => Some(FMF_ARCP),
-                                Bin::Add | Bin::Sub | Bin::Mul => {
-                                    let is_fneg = *op == Bin::Sub && self.f32_value(*a) == Some(0.0);
-                                    if !is_fneg
-                                        && !self.may_be_non_finite(*a, 2)
-                                        && !self.may_be_non_finite(*b, 2)
-                                    {
-                                        Some(FMF_FAST)
-                                    } else {
-                                        None
-                                    }
-                                }
-                                _ => None,
-                            }
-                        } else {
-                            None
-                        };
-                        if let Some(flags) = fmf {
-                            w.record(2, &[rel(*a), rel(*b), op.code(), flags]);
+                            w.record(2, &[rel(*a), rel(*b), op.code(), 0x1f]);
                         } else {
                             w.record(2, &[rel(*a), rel(*b), op.code()]);
                         }
@@ -2461,11 +2365,6 @@ const FUNCTION_BLOCK: u64 = 12;
 const VALUE_SYMTAB_BLOCK: u64 = 14;
 const METADATA_BLOCK: u64 = 15;
 const TYPE_BLOCK: u64 = 17;
-
-/// LLVM 3.7 `FastMathMap` flags for `FUNC_CODE_INST_BINOP` (record 2):
-/// `0x10` = `arcp` only; `0x1f` = `fast` (`UnsafeAlgebra | nnan | ninf | nsz | arcp`).
-const FMF_ARCP: u64 = 0x10;
-const FMF_FAST: u64 = 0x1f;
 
 /// Calls `f` with every value `op` reads, in operand order.
 fn for_each_operand(op: &Op, mut f: impl FnMut(V)) {
@@ -2659,6 +2558,62 @@ impl Writer {
 mod tests {
     use super::*;
 
+    #[test]
+    fn coalesce_exchanges_keeps_readonly_buffer_load_after_barrier() {
+        use crate::emit::shader::Shader;
+
+        let mut s = Shader::new(false);
+        let b = s.entry;
+        let zero = s.m.i32(0);
+        let mode = s.m.i32(9);
+        let lds = s.lds();
+        let exchange = |s: &mut Shader, value| {
+            let base = s.m.bin(b, Bin::Add, zero, zero);
+            let ptr = s.m.element(b, lds, base);
+            let store = s.m.store_id(b, ptr, value);
+            let sync = s.op(b, "barrier", Attr::NoDuplicate, s.t.void, 80, &[mode]);
+            s.m.load(b, ptr);
+            let trail = s.op(b, "barrier", Attr::NoDuplicate, s.t.void, 80, &[mode]);
+            let (V::Inst(bank_add), V::Inst(raw_sync), V::Inst(trailing_sync)) =
+                (base, sync, trail)
+            else {
+                unreachable!()
+            };
+            ExchangeSite {
+                block: b,
+                bank_add,
+                stores: [store, 0],
+                store_count: 1,
+                raw_sync,
+                trailing_sync,
+                pairs: 1,
+            }
+        };
+        let anchor = exchange(&mut s, zero);
+        let handle = s.m.undef(s.t.handle);
+        let offset = s.m.undef(s.t.i32);
+        let ret = s.m.named_struct("dx.types.ResRet.i32", vec![s.t.i32; 5]);
+        let load = s.op(
+            b,
+            "bufferLoad.i32",
+            Attr::ReadOnly,
+            ret,
+            68,
+            &[handle, zero, offset],
+        );
+        let value = s.m.extract(b, load, 0);
+        let candidate = exchange(&mut s, value);
+        let sites = [anchor, candidate];
+        let mut banks = HashSet::from(sites.map(|site| site.bank_add));
+        let mut trailing = HashSet::from(sites.map(|site| site.trailing_sync));
+        let before = s.m.blocks[b].body.clone();
+
+        s.m.coalesce_exchanges(2, &sites, &mut banks, &mut trailing);
+
+        assert_eq!(s.m.blocks[b].body, before);
+        assert!(banks.contains(&candidate.bank_add));
+    }
+
     fn is_strict(strict: &[bool], value: V) -> bool {
         let V::Inst(i) = value else { unreachable!() };
         strict[i as usize]
@@ -2719,6 +2674,163 @@ mod tests {
             assert!(is_strict(&local, output));
             assert!(!is_strict(&local, denominator));
             assert!(!is_strict(&local, scale));
+        }
+    }
+
+    // A real compute shader with a skipped lane, a Proceed loop and a UAV
+    // sink for every committed field. No device or acceleration structure needed.
+    fn committed_query_fixture(bary: bool, end: f32) -> crate::emit::shader::Shader {
+        use crate::emit::shader::Shader;
+
+        let mut s = Shader::new(false);
+        s.threads = Some([64, 1, 1]);
+        let start = s.entry;
+        let (trace, walk, entry) = (s.m.new_block(), s.m.new_block(), s.m.new_block());
+        let (scene, output) = (s.rtas_handle(0), s.root_uav_handle(0));
+        let (zero, flags, mask) = (s.m.i32(0), s.m.i32(0x200), s.m.i32(255));
+        let (z, one, tmax) = (s.m.f32(0), s.m.f32(1.0f32.to_bits()), s.m.f32(end.to_bits()));
+        let lane = s.op(start, "threadIdInGroup.i32", Attr::ReadNone, s.t.i32, 95, &[zero]);
+        let run = s.m.cmp(start, pred::NE, lane, zero);
+        let rq = s.op(start, "allocateRayQuery", Attr::NoUnwind, s.t.i32, 178, &[flags]);
+        s.m.terminate(start, Term::CondBr(run, trace, entry));
+        s.op(trace, "rayQuery_TraceRayInline", Attr::NoUnwind, s.t.void, 179,
+            &[rq, scene, flags, mask, z, z, z, z, z, z, one, tmax]);
+        s.m.terminate(trace, Term::Br(walk));
+        let more = s.op(walk, "rayQuery_Proceed.i1", Attr::NoUnwind, s.t.i1, 180, &[rq]);
+        s.m.terminate(walk, Term::CondBr(more, walk, entry));
+        let (join, values) = s.committed_record(entry, run, rq, bary);
+        // Keep every field live, including the unshifted diagnostic geometry index.
+        let (undef, x, align) = (s.m.undef(s.t.i32), s.m.i8(1), s.m.i32(4));
+        for (i, &v) in values.iter().enumerate() {
+            let data = match s.m.type_of(v) {
+                t if t == s.t.i1 => s.m.cast(join, Cast::ZExt, v, s.t.i32),
+                t if t == s.t.f32 => s.m.cast(join, Cast::Bitcast, v, s.t.i32),
+                _ => v,
+            };
+            let at = s.m.i32(i as u32 * 4);
+            s.op(join, "rawBufferStore.i32", Attr::NoUnwind, s.t.void, 140,
+                &[output, at, undef, data, undef, undef, undef, x, align]);
+        }
+        s.m.terminate(join, Term::Ret);
+        s
+    }
+
+    fn check_committed_query(m: &Module, start: usize, bary: bool) {
+        let Some(Term::CondBr(run, trace, entry)) = m.term(start) else { panic!() };
+        let rq = m.blocks[trace].body.iter().find_map(|&id| {
+            let Op::Call(_, args) = &m.insts[id as usize].op else { return None };
+            (m.int_value(args[0]) == Some(179)).then(|| args[1])
+        }).expect("trace before committed reads");
+        let Some(Term::CondBr(gate, test, join)) = m.term(entry) else { panic!() };
+        assert_eq!(gate, run);
+        let Some(Term::CondBr(V::Inst(cond), read, miss)) = m.term(test) else { panic!() };
+        assert_eq!(miss, join);
+        let Op::Cmp(pred::EQ, V::Inst(status), one) = m.insts[cond as usize].op else { panic!() };
+        assert_eq!(m.int_value(one), Some(1));
+        let Op::Call(_, args) = &m.insts[status as usize].op else { panic!() };
+        assert_eq!(m.int_value(args[0]), Some(184));
+        assert_eq!(args[1], rq);
+
+        // Neither guarded block may have another way in, even if a pass
+        // duplicates or redirects an edge without moving the getter itself.
+        for (block, predecessor) in [(test, entry), (read, test)] {
+            for (i, b) in m.blocks.iter().enumerate() {
+                if successors(b.term).contains(&block) {
+                    assert_eq!(i, predecessor);
+                }
+            }
+        }
+        let phis = &m.blocks[join].phis;
+        assert_eq!(phis.len(), 9 + 2 * usize::from(bary));
+        for (index, &id) in phis.iter().enumerate() {
+            let Op::Phi(edges) = &m.insts[id as usize].op else { panic!() };
+            let from = |b| edges.iter().find(|e| e.1 == b).unwrap().0;
+            assert_eq!(edges.len(), 3);
+            let default = from(entry);
+            assert!(m.int_value(default) == Some(0) || m.f32_value(default).map(f32::to_bits) == Some(0));
+            if index == 0 {
+                assert_eq!(from(read), V::Inst(cond));
+            }
+            if index == 1 {
+                let V::Inst(t) = from(test) else { panic!() };
+                let Op::Call(_, args) = &m.insts[t as usize].op else { panic!() };
+                assert_eq!(m.int_value(args[0]), Some(200));
+                assert_eq!(from(test), from(read)); // RayT remains valid on a miss.
+            } else {
+                assert_eq!(from(test), default);
+            }
+        }
+
+        let mut reads = Vec::new();
+        for (block, body) in m.blocks.iter().enumerate() {
+            for &id in &body.body {
+                let Op::Call(f, args) = &m.insts[id as usize].op else { continue };
+                if !m.funcs[*f as usize].name.starts_with("dx.op.rayQuery_State") {
+                    continue;
+                }
+                let op = m.int_value(args[0]).unwrap();
+                assert_eq!(args[1], rq);
+                assert_eq!(block, if matches!(op, 184 | 200) { test } else { read }, "opcode {op}");
+                reads.push(op);
+            }
+        }
+        for op in [184, 192, 200, 207, 208, 209, 210, 215] {
+            assert!(reads.contains(&op), "missing opcode {op}");
+        }
+        assert_eq!(reads.iter().filter(|&&op| op == 194).count(), 2 * usize::from(bary));
+    }
+
+    #[test]
+    fn committed_triangle_reads_stay_behind_the_hit_branch() {
+        use crate::emit::{self, validator::Validator};
+
+        // The host selectors are process-wide. Exercise the release profiles
+        // without changing the settings of concurrently running tests.
+        const PROFILE: &str = "TEST_COMMITTED_QUERY_PROFILE";
+        let Ok(profile) = std::env::var(PROFILE) else {
+            let thread = std::thread::current();
+            let name = thread.name().unwrap();
+            for profile in emit::key::PROFILES {
+                let result = std::process::Command::new(std::env::current_exe().unwrap())
+                    .args(["--exact", name])
+                    .env(PROFILE, profile)
+                    .env_remove("LARP_SHADER_OPT")
+                    .env_remove("LARP_AMD_FAST_FP")
+                    .output()
+                    .unwrap();
+                let output = String::from_utf8_lossy(&result.stdout);
+                assert!(
+                    result.status.success() && output.contains("1 passed"),
+                    "{profile}: {output}{}",
+                    String::from_utf8_lossy(&result.stderr)
+                );
+            }
+            return;
+        };
+        let amd = profile != "nvidia";
+        emit::set_host_nvidia(!amd);
+        emit::set_host_amd(amd);
+        emit::set_host_max_wave(if amd { 64 } else { 32 });
+        emit::set_host_rdna2(profile == "amd-rdna2");
+        emit::set_host_rx_9000(0x1002, if profile == "amd-rdna4" { 0x7550 } else { 0 });
+        emit::set_translator_facts(emit::TranslatorFacts { wine: profile == "amd-wine", ..Default::default() });
+        let mut validator = Validator::default_path().map(|path| Validator::load(Some(&path)).unwrap());
+        for (bary, end) in [(false, 1.0f32), (true, 1.0), (false, 0.0), (true, 0.0)] {
+            let mut s = committed_query_fixture(bary, end);
+            check_committed_query(&s.m, s.entry, bary);
+            let m = &mut s.m;
+            let fast = emit::shader_opt() & emit::FAST_FP != 0;
+            m.set_fast_fp(fast);
+            m.set_allow_fmad_contract(fast);
+            m.optimise(emit::shader_opt() & opt::MODULE);
+            m.guard_material_work();
+            check_committed_query(m, s.entry, bary);
+
+            // Validate a fresh copy through the normal finish path.
+            let mut dxil = committed_query_fixture(bary, end).finish();
+            if let Some(v) = &mut validator {
+                v.validate(&mut dxil).unwrap();
+            }
         }
     }
 

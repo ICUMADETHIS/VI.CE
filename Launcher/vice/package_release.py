@@ -11,7 +11,7 @@ HERE = Path(__file__).resolve().parent
 
 def build(dest, installed, renderer, license_path):
     launcher = HERE / 'src-tauri/target/release/vice-launcher.exe'
-    manifest = (HERE / 'src-tauri/shaders-077.sha256').read_bytes()
+    manifest = (HERE / 'src-tauri/shaders-090.sha256').read_bytes()
     # main.rs embeds the entire manifest with include_str!. A stale executable
     # will reject even a correctly packaged shader pack on the first launch.
     if not manifest.strip() or manifest not in launcher.read_bytes():
@@ -22,7 +22,7 @@ def build(dest, installed, renderer, license_path):
         out.parent.mkdir(parents=True, exist_ok=True)
         shutil.copyfile(src, out)
     put(launcher, 'VI.CE.exe')
-    (dest/'VI.CE.portable').write_text('0.1.1\n')
+    (dest/'VI.CE.portable').write_text('0.1.2\n')
     put(HERE/'RELEASE.md', 'Readme.md')
     put(HERE/'BUILD.md', 'Notices/Build.md')
     put(renderer/'LICENSE','LICENSE.txt')
@@ -52,7 +52,7 @@ def build(dest, installed, renderer, license_path):
     for directory in ['data','cache','logs']:
         (dest/directory).mkdir()
     (dest/'Notices/Upstream.txt').write_text(
-        "VI.CE 0.1.1 includes modified VODKA 0.7.7 by skuza and contributors.\n"
+        "VI.CE 0.1.2 includes modified VODKA 0.9.0 by skuza and contributors.\n"
         "https://github.com/skuza-oss/vodka\nGNU GPL v3. See LICENSE.txt and corresponding source.\n"
         "Changes include the launcher interface, packaging, rendering, overlays and NED Vision.\n"
         "ReShade by Patrick Mours and contributors. https://github.com/crosire/reshade\n"
@@ -78,7 +78,7 @@ def archive(dest, renderer):
         assert f.name!='launcher-config.json' and f.suffix.lower() not in ('.log','.pdb','.asi')
     sums=dest/'SHA256SUMS.txt'
     sums.write_text(''.join(hashlib.sha256(p.read_bytes()).hexdigest()+'  '+p.relative_to(dest).as_posix()+'\n' for p in files))
-    output=dest.parent/'VI.CE-0.1.1-rc.zip'
+    output=dest.parent/'VI.CE-0.1.2-rc.zip'
     with ZipFile(output,'x',ZIP_DEFLATED,compresslevel=6) as z:
         for file in files+[sums]:
             z.write(file,Path('VI.CE')/file.relative_to(dest))
