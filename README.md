@@ -1,4 +1,4 @@
-> **VI.CE 0.1.2 test branch** — [Integration notes](INTEGRATION-0.1.2.md). This build has not been playtested.
+> **VI.CE 0.1.2 test branch** 
 
 
 
@@ -35,6 +35,8 @@ Portable installations normally keep their own saves. To share a profile, put yo
 On first opening, a compatible launcher copies saves, settings, playtime, bindings and local launcher preferences into `Player/current`. It leaves the original files intact. Future compatible builds in the same parent folder use that profile automatically. Keep the whole `Player` folder when upgrading and back it up with the launcher closed. Older launchers still write to their own folders. Separate progress from those folders is never merged automatically.
 
 ## Source code
+
+portwatch-verify-f7xyfpr8p2bo
 
 This repository contains source code. The steps above apply to a built Windows package.
 
