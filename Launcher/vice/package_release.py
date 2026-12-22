@@ -63,6 +63,7 @@ def build(dest, installed, renderer, license_path):
 def archive(dest, renderer):
     # Each source tree is a subdirectory of the VI.CE Git repository.
     # Separate source archives keep personal saves, caches and old test builds out.
+    repo = HERE.parent.parent
     for root, name, paths in [(renderer,'Renderer',[]),(HERE.parent,'Launcher',
             ['vice/ui','vice/src-tauri','vice/effects','vice/RELEASE.md','vice/BUILD.md','vice/release-bindings.ini',
              'vice/package_release.py','vice/graphics.test.cjs','vice/settings.test.cjs',
@@ -70,7 +71,8 @@ def archive(dest, renderer):
              'shaders/replace','LICENSE'])]:
         path=dest/'Source'/(name+'.zip')
         path.parent.mkdir(exist_ok=True)
-        subprocess.run(['git','archive','--format=zip','--output',str(path),'HEAD:'+root.name,*paths],cwd=root,check=True)
+        tree = root.relative_to(repo).as_posix()
+        subprocess.run(['git','archive','--format=zip','--output',str(path),'HEAD:'+tree,*paths],cwd=repo,check=True)
     files=sorted(p for p in dest.rglob('*') if p.is_file())
     for f in files:
         rel=f.relative_to(dest)
@@ -78,7 +80,7 @@ def archive(dest, renderer):
         assert f.name!='launcher-config.json' and f.suffix.lower() not in ('.log','.pdb','.asi')
     sums=dest/'SHA256SUMS.txt'
     sums.write_text(''.join(hashlib.sha256(p.read_bytes()).hexdigest()+'  '+p.relative_to(dest).as_posix()+'\n' for p in files))
-    output=dest.parent/'VI.CE-0.1.2-rc.zip'
+    output=dest.parent/'VI.CE-0.1.2.zip'
     with ZipFile(output,'x',ZIP_DEFLATED,compresslevel=6) as z:
         for file in files+[sums]:
             z.write(file,Path('VI.CE')/file.relative_to(dest))
