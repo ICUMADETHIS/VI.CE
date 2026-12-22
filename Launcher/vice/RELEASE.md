@@ -2,9 +2,37 @@
 
 **No game files are bundled with this launcher.** You need your own installed copy of the game.
 
-## Test build
+## 0.1.2 patch notes
 
-The renderer now incorporates VODKA 0.9.0. The first run can rebuild shaders and pipelines. Allow that work to finish. Read priority is off by default. Full-detail reflections require a restart and increase GPU load. This test candidate uses the standard upstream texture path.
+VI.CE now incorporates the VODKA 0.9.0 renderer.
+
+### New
+
+- Upgraded F9 performance display and F10 settings panels.
+- Texture sharpness, 16× anisotropic filtering and full-detail reflections.
+- Live DLSS 5 Neural Rendering controls on supported hardware.
+
+### Improvements
+
+- Adaptive frame pacing and improved Frame Generation timing.
+- Updated GPU memory management, texture streaming and command submission.
+- Reduced disk-cache churn during gameplay and improved shader handling.
+
+### Fixes
+
+- Lighting and reflection corrections for headlights, local shadows and water.
+- Upstream fixes for mouse input after an overlay closes and invalid key-binding entries.
+- GPU resource lifetime and Ray Reconstruction stability fixes.
+
+### VI.CE changes
+
+- NED Vision profiles, streamed texture packs and optional texture size caps are retained.
+- Read priority now uses the upgraded DirectStorage scheduling policy and is off by default.
+- The older neural texture experiment, HUD reduction and experimental ray-tracing switches are retired in this build.
+
+### First launch
+
+Allow extra time for shader preparation. Full-detail reflections require a restart and can increase GPU load. This candidate has passed build checks and awaits gameplay testing.
 
 ## Getting started
 

@@ -21,20 +21,65 @@
 </header>
 
 <main>
-<article class="bulletin" aria-label="Latest update">
+<article class="bulletin" aria-label="Latest update" data-release="0.1.2">
   <div class="postMeta"><i></i>Latest update<span>0.1.2</span></div>
-  <h2>On the road</h2>
-  <p>New texture streaming controls, shader caching and frame pacing.</p>
-  <button id="readPost">Read release notes <span aria-hidden="true">↗</span></button>
+  <h2>Renderer update</h2>
+  <p>VODKA 0.9.0, new graphics controls and smoother frame pacing.</p>
+  <button id="readPost" aria-haspopup="dialog">View patch notes <span aria-hidden="true">↗</span></button>
  </article>
  <dialog id="post" aria-labelledby="releaseTitle">
-  <div class="postArt"><em>Release notes &nbsp; / &nbsp; 0.1.2</em><h1 id="releaseTitle">On the road</h1></div>
-  <div class="notes">
-   <h2>First launch</h2><p>Allow extra time for shaders and pipelines to rebuild once. Keep your existing cache.</p>
-   <h2>Streaming</h2><p>Try Read priority in Advanced to compare hitching on the same route. Off keeps the original order.</p>
-   <h2>Reflections</h2><p>Full resolution uses more GPU time and memory. Select it under Lighting and restart the game to apply.</p>
-   <form method="dialog"><button>Close</button></form>
+  <div class="postArt">
+   <em>Patch notes</em>
+   <h1 id="releaseTitle">VI.CE 0.1.2</h1>
+   <p>VODKA 0.9.0 renderer update</p>
   </div>
+  <div class="notes" tabindex="0" aria-label="Release changes">
+   <div class="patch-group">
+    <h2>New</h2>
+    <ul>
+     <li>Upgraded F9 performance display and F10 settings panels.</li>
+     <li>Texture sharpness, 16× anisotropic filtering and full-detail reflections.</li>
+     <li>Live DLSS 5 Neural Rendering controls on supported hardware.</li>
+    </ul>
+   </div>
+   <div class="patch-group">
+    <h2>Improvements</h2>
+    <ul>
+     <li>Adaptive frame pacing and improved Frame Generation timing.</li>
+     <li>Updated GPU memory management, texture streaming and command submission.</li>
+     <li>Reduced disk-cache churn during gameplay and improved shader handling.</li>
+    </ul>
+   </div>
+   <div class="patch-group">
+    <h2>Fixes</h2>
+    <ul>
+     <li>Lighting and reflection corrections for headlights, local shadows and water.</li>
+     <li>Upstream fixes for mouse input after an overlay closes and invalid key-binding entries.</li>
+     <li>GPU resource lifetime and Ray Reconstruction stability fixes.</li>
+    </ul>
+   </div>
+   <div class="patch-group">
+    <h2>VI.CE changes</h2>
+    <ul>
+     <li>NED Vision profiles, streamed texture packs and optional texture size caps are retained.</li>
+     <li>Read priority now uses the upgraded DirectStorage scheduling policy.</li>
+     <li>The older neural texture experiment, HUD reduction and experimental ray-tracing switches are retired in this build.</li>
+    </ul>
+   </div>
+   <div class="patch-notice">
+    <h2>First launch</h2>
+    <p>Allow extra time for shader preparation. Full-detail reflections require a restart and can increase GPU load. This candidate has passed build checks and awaits gameplay testing.</p>
+   </div>
+   <details class="patch-history">
+    <summary>Previous update <strong>0.1.1</strong></summary>
+    <ul>
+     <li>VODKA 0.7.7 renderer with streaming and memory improvements.</li>
+     <li>NED lighting and texture controls, reflection and probe optimizations.</li>
+     <li>Shared portable player profiles across compatible versions.</li>
+    </ul>
+   </details>
+  </div>
+  <form method="dialog" class="postActions"><button autofocus>Close</button></form>
  </dialog>
  <dialog id="install" aria-labelledby="locateTitle">
    <em>Welcome to VI•CE &nbsp; / &nbsp; 0.1.2</em><h1 id="locateTitle">Locate your game</h1>

@@ -567,12 +567,17 @@ for(const button of document.querySelectorAll('[data-tier]'))button.onclick=()=>
   }catch(e){warn(e,'Graphics preset')}
 }
 $('advanced').onclick=()=>tab('setup')
-$('readPost').onclick=()=>$('post').showModal()
-$('post').onclose=()=>{
-  try{localStorage.setItem('seenRelease','0.1.2')}catch{}
-  document.querySelector('.bulletin').classList.add('seen')
+const bulletin = document.querySelector('.bulletin')
+const patchVersion = bulletin.dataset.release
+$('readPost').onclick=()=>{
+  $('post').showModal()
+  $('post').querySelector('.notes').scrollTop=0
 }
-if(preference('seenRelease')==='0.1.2')document.querySelector('.bulletin').classList.add('seen')
+$('post').onclose=()=>{
+  try{localStorage.setItem('seenPatchNotes',patchVersion)}catch{}
+  bulletin.classList.add('seen')
+}
+if(preference('seenPatchNotes')===patchVersion)bulletin.classList.add('seen')
 
 async function locateGame(first){
   const action=first?$('locate'):$('relocate')

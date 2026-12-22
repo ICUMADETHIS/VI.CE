@@ -183,3 +183,35 @@ ctx.cfg.launch.nedPacing=false
 ctx.render()
 assert.doesNotMatch($('profile').textContent,/30 base FPS ceiling/)
 console.log('Saved DLSS pacing passed.')
+
+// Patch notes open at the top and remember only the version actually read.
+{
+  const config=JSON.parse(fs.readFileSync('src-tauri/tauri.conf.json','utf8'))
+  const version=html.match(/class="bulletin"[^>]*data-release="([^"]+)"/)[1]
+  assert.equal(version,config.version)
+  const saved=new Map([['seenPatchNotes','0.1.1']])
+  const seen=new Set()
+  const notes={scrollTop:240}
+  const post={showModal(){this.open=true},querySelector:()=>notes}
+  const button={}
+  const bulletin={dataset:{release:version},classList:seen}
+  const scope={
+    $:id=>id==='post'?post:button,
+    document:{querySelector:()=>bulletin},
+    localStorage:{setItem:(key,value)=>saved.set(key,value)},
+    preference:key=>saved.get(key)
+  }
+  const handlers=script.slice(script.indexOf('const bulletin = document.querySelector'),script.indexOf('async function locateGame'))
+  vm.runInNewContext(handlers,scope)
+  assert(!seen.has('seen'))
+  button.onclick()
+  assert(post.open)
+  assert.equal(notes.scrollTop,0)
+  post.onclose()
+  assert.equal(saved.get('seenPatchNotes'),version)
+  assert(seen.has('seen'))
+  seen.clear()
+  vm.runInNewContext(handlers,{...scope})
+  assert(seen.has('seen'))
+  console.log('Patch notes opening and version tracking passed.')
+}
