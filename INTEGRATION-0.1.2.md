@@ -16,3 +16,7 @@ VI.CE 0.1.2 incorporates VODKA main at `e71f45a` (0.9.0). The previous documente
 The renderer and launcher pass Windows `cargo check` and release builds. The runtime reports `vodka 0.9.0` and the launcher executable reports product version `0.1.2`. Shader compilation, manifest generation and validation of all 183 staged files succeeded. Eight launcher settings tests and 17 settings catalogue tests passed, including legacy reflection setting migration. The launcher catalogue, profile, colour, history, and four graphics-preset mappings pass their JavaScript checks. A clean portable package was staged locally with the installed DLSS, FSR and Streamline DLLs verified against the 0.9.0 upstream hashes. No game was launched and no gameplay or performance results are available for this candidate.
 
 See [the 0.1.1 integration notes](INTEGRATION-0.1.1.md) for the earlier patch history and [build instructions](Launcher/vice/BUILD.md) for the Windows build.
+
+## Published release
+
+[VI.CE 0.1.2](https://github.com/ICUMADETHIS/VI.CE/releases/tag/v0.1.2) includes the Windows portable ZIP, matching renderer and launcher source archives, license notices and a SHA-256 checksum. The GitHub release also contains the versioned patch notes. The runtime and launcher binaries were verified against the packaged shader manifest.

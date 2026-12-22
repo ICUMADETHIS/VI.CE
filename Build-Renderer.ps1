@@ -1,4 +1,4 @@
-# Build only. Profile collection is a separate, manual gameplay session.
+# Build the VI.CE runtime. Packaging stages it as ViceRuntime.exe. Profile collection is a separate, manual gameplay session.
 [CmdletBinding()]
 param(
     [ValidateSet('Release','Instrument','Optimise')]

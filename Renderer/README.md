@@ -1,3 +1,7 @@
+# VI.CE renderer
+
+This subtree contains the renderer integrated into VI.CE. The active branded launcher lives in [Launcher/vice](../Launcher/vice). Use the [VI.CE build instructions](../Launcher/vice/BUILD.md) and [VI.CE releases](https://github.com/ICUMADETHIS/VI.CE/releases) for this project's Windows builds. The original renderer documentation follows for reference and attribution.
+
 # VODKA
 
 **[🌐 vodka.build](https://vodka.build/)** · **[💬 Join VODKA on Fluxer](https://fluxer.gg/KWtkSeP9)** · **[☕ Support on Ko-fi](https://ko-fi.com/skuza)**

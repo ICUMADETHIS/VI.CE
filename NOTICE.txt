@@ -4,3 +4,4 @@ GNU GPL v3. See LICENSE.txt and corresponding source.
 Changes include the launcher interface, packaging, rendering, overlays and NED Vision.
 ReShade by Patrick Mours and contributors. https://github.com/crosire/reshade
 The game and its marks belong to their respective owners. This is an independent project.
+Corresponding VI.CE 0.1.2 source archives and notices are included in https://github.com/ICUMADETHIS/VI.CE/releases/tag/v0.1.2.
